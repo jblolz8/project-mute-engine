@@ -557,6 +557,16 @@ public static class MuteParser
             return;
         }
 
+        if (firstTok.Kind == MuteTokenKind.KeywordCredits)
+        {
+            pendingStandaloneSpeaker = false;
+            activeParagraphSpeaker = null;
+            activeSpeakerRawIndent = null;
+            var parentList = GetTargetStatementList(result, blockStack, filePath, lineIdx, firstTok.StartCol);
+            ParseCreditsStatement(significant, tokOffset, lineIdx, filePath, result, parentList);
+            return;
+        }
+
         // 8. `break` and `continue`
         if (firstTok.Kind is MuteTokenKind.KeywordBreak or MuteTokenKind.KeywordContinue)
         {
@@ -690,6 +700,7 @@ public static class MuteParser
                w.SequenceEqual("while") ||
                w.SequenceEqual("jump") ||
                w.SequenceEqual("return") ||
+               w.SequenceEqual("credits") ||
                w.SequenceEqual("input_choice") ||
                w.SequenceEqual("input_text") ||
                w.SequenceEqual("global") ||
@@ -958,6 +969,63 @@ public static class MuteParser
         }
 
         targetList.Add(new MuteReturnStatement(lineIdx, kwTok.StartCol));
+    }
+
+    private static void ParseCreditsStatement(
+        List<MuteToken> significant,
+        int kwIdx,
+        int lineIdx,
+        string filePath,
+        MuteParsedScript result,
+        List<MuteStatement> targetList)
+    {
+        var kwTok = significant[kwIdx];
+        if (kwIdx + 1 >= significant.Count)
+        {
+            // Bare `credits` defaults to "credits" (scripts/credits.mcredits)
+            targetList.Add(new MuteCreditsStatement("credits", lineIdx, kwTok.StartCol, IsExplicitTarget: false));
+            return;
+        }
+
+        var targetTok = significant[kwIdx + 1];
+        if (targetTok.Kind is not (MuteTokenKind.DialogueString or MuteTokenKind.UnclosedString))
+        {
+            result.Diagnostics.Add(new MuteDiagnostic(
+                MuteDiagnosticSeverity.Error,
+                filePath,
+                lineIdx,
+                targetTok.StartCol,
+                "MUTE092",
+                $"Expected a quoted credits name after 'credits' (e.g., credits \"{targetTok.Text}\") or bare 'credits'."));
+            return;
+        }
+
+        string targetName = UnquoteString(targetTok.Text).Trim();
+        if (string.IsNullOrEmpty(targetName))
+        {
+            result.Diagnostics.Add(new MuteDiagnostic(
+                MuteDiagnosticSeverity.Error,
+                filePath,
+                lineIdx,
+                targetTok.StartCol,
+                "MUTE092",
+                "Target credits name in 'credits' cannot be empty."));
+            return;
+        }
+
+        if (kwIdx + 2 < significant.Count)
+        {
+            var extra = significant[kwIdx + 2];
+            result.Diagnostics.Add(new MuteDiagnostic(
+                MuteDiagnosticSeverity.Error,
+                filePath,
+                lineIdx,
+                extra.StartCol,
+                "MUTE092",
+                $"Unexpected token '{extra.Text}' after 'credits \"{targetName}\"'."));
+        }
+
+        targetList.Add(new MuteCreditsStatement(targetName, lineIdx, targetTok.StartCol, IsExplicitTarget: true));
     }
 
     private static void ParseSwitchHeaderAndPushBlock(
@@ -1881,7 +1949,7 @@ public static class MuteParser
 
             // Auto-recover if the user left '[' unclosed and started a new top-level block
             if (sig[0].Kind is MuteTokenKind.BraceClose or MuteTokenKind.KeywordStoryline or MuteTokenKind.KeywordSwitch or
-                MuteTokenKind.KeywordWhile or MuteTokenKind.KeywordJump or MuteTokenKind.KeywordReturn or
+                MuteTokenKind.KeywordWhile or MuteTokenKind.KeywordJump or MuteTokenKind.KeywordReturn or MuteTokenKind.KeywordCredits or
                 MuteTokenKind.KeywordInputChoice or MuteTokenKind.KeywordInputText or MuteTokenKind.KeywordGlobal or MuteTokenKind.KeywordChar)
             {
                 break;
@@ -2786,6 +2854,10 @@ public static class MuteParser
 
             case MuteReturnStatement returnStmt:
                 ops.Add(new MuteHaltRuntimeOp(returnStmt.Line));
+                break;
+
+            case MuteCreditsStatement creditsStmt:
+                ops.Add(new MuteCreditsRuntimeOp(creditsStmt.TargetCredits, creditsStmt.Line));
                 break;
 
             case MuteBreakStatement breakStmt:

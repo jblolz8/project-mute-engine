@@ -30,7 +30,13 @@ public sealed class StudioModals
     private bool _openStudioSettingsModal;
     private bool _openNewScriptModal;
     private bool _openUnsavedChangesModal;
+    private bool _openExportReleaseModal;
     private string _modalPathBuffer = string.Empty;
+    private string _exportOutputDirBuffer = string.Empty;
+    private string _exportPlayerTemplateDirBuffer = string.Empty;
+    private string? _exportModalErrorMessage;
+    private bool _exportPortableSaves;
+    private bool _exportStartFullscreen;
     private string _newScriptNameBuffer = "episode_2.mscript";
     private readonly Dictionary<string, ImInputString> _inputBuffers = new(StringComparer.Ordinal);
 
@@ -77,6 +83,14 @@ public sealed class StudioModals
         _openNewScriptModal = true;
     }
 
+    public void TriggerExportReleaseModal(MuteProject project, string? defaultPlayerTemplateDir)
+    {
+        _exportOutputDirBuffer = MuteReleaseExporter.GetDefaultReleaseOutputDirectory(project);
+        _exportPlayerTemplateDirBuffer = defaultPlayerTemplateDir ?? string.Empty;
+        _exportModalErrorMessage = null;
+        _openExportReleaseModal = true;
+    }
+
     public void DrawTopToolbar(
         float width,
         float height,
@@ -92,7 +106,9 @@ public sealed class StudioModals
         bool isGuideOpen = false,
         Action? onToggleGuide = null,
         MuteWorkspaceTab activeWorkspaceTab = MuteWorkspaceTab.StoryWriting,
-        Action<MuteWorkspaceTab>? onSelectWorkspaceTab = null)
+        Action<MuteWorkspaceTab>? onSelectWorkspaceTab = null,
+        Func<string?>? resolveDefaultPlayerTemplateDir = null,
+        Action? onTestPackedBuild = null)
     {
         ImGui.SetNextWindowPos(new float2(0, 0), ImGuiCond.Always);
         ImGui.SetNextWindowSize(new float2(width, height), ImGuiCond.Always);
@@ -201,12 +217,14 @@ public sealed class StudioModals
 
                 ImGui.Separator();
 
-                if (ImGui.MenuItem("Pack Obfuscated Release (.mpak)"u8))
+                if (ImGui.MenuItem("Export Release..."u8))
                 {
-                    onSaveProject();
-                    string mpakOut = Path.Combine(project.RootDirectory, "build", $"{SanitizeFileName(project.Settings.Title)}.mpak");
-                    int count = MuteArchivePacker.PackProject(project, mpakOut);
-                    onSetStatusMessage($"Packed {count} files into obfuscated archive: {mpakOut}");
+                    TriggerExportReleaseModal(project, resolveDefaultPlayerTemplateDir?.Invoke());
+                }
+
+                if (ImGui.MenuItem("Test Packed Build"u8))
+                {
+                    onTestPackedBuild?.Invoke();
                 }
 
                 ImGui.EndPopup();
@@ -346,7 +364,10 @@ public sealed class StudioModals
         bool hasPendingDirtyConfirmation = false,
         string pendingDirtyPrompt = "",
         Action<DirtyModalResolution>? onResolveDirtyConfirmation = null,
-        Action? onRestoreDefaultBrushPresets = null)
+        Action? onRestoreDefaultBrushPresets = null,
+        Func<string, string?, bool, bool, MuteReleaseExportResult>? onExportReleaseBundle = null,
+        Func<string?, MuteReleaseExportResult>? onTestPackedBuild = null,
+        Func<MuteReleaseExportResult>? onPackMpakOnly = null)
     {
         if (_openNewProjectModal)
         {
@@ -706,6 +727,151 @@ public sealed class StudioModals
             ImGui.SameLine();
             if (ImGui.Button("Cancel"u8))
                 ImGui.CloseCurrentPopup();
+            ImGui.EndPopup();
+        }
+
+        if (_openExportReleaseModal)
+        {
+            ImGui.OpenPopup("Export Release##Modal"u8);
+            _openExportReleaseModal = false;
+        }
+        if (ImGui.BeginPopupModal("Export Release##Modal"u8))
+        {
+            ImGui.Text("Export a standalone Release Bundle (<GameTitle>.exe + game.mpak + release.mute.json)"u8);
+            ImGui.TextDisabled("Or pack a standalone .mpak archive / cold-boot Test Packed Build."u8);
+            ImGui.Separator();
+
+            DrawTextInput("Output Folder##ExportReleaseOut", ref _exportOutputDirBuffer, 512);
+            if (nfdInitialized)
+            {
+                ImGui.SameLine();
+                if (ImGui.Button("Browse...##ExportOutBrowse"u8))
+                {
+                    var (ok, picked) = tryPickFolder();
+                    if (ok)
+                        _exportOutputDirBuffer = picked;
+                }
+            }
+
+            DrawTextInput("Player Template Folder##ExportTemplateDir", ref _exportPlayerTemplateDirBuffer, 512);
+            if (nfdInitialized)
+            {
+                ImGui.SameLine();
+                if (ImGui.Button("Browse...##ExportTplBrowse"u8))
+                {
+                    var (ok, picked) = tryPickFolder();
+                    if (ok)
+                        _exportPlayerTemplateDirBuffer = picked;
+                }
+            }
+
+            bool templateValid = MuteReleaseExporter.TryValidatePlayerTemplateDirectory(_exportPlayerTemplateDirBuffer, out string templateHint);
+            if (templateValid)
+            {
+                ImGui.TextDisabled("Player runtime template verified (zero .NET SDK required on export)."u8);
+            }
+            else
+            {
+                ImGui.PushStyleColor(ImGuiCol.Text, MuteStudioTheme.WarningTextColor);
+                ImGui.TextWrapped(templateHint);
+                ImGui.PopStyleColor();
+            }
+
+            ImGui.Checkbox("Portable Saves (./saves/ beside executable)##ExportPortable"u8, ref _exportPortableSaves);
+            ImGui.Checkbox("Start Fullscreen by default##ExportFullscreen"u8, ref _exportStartFullscreen);
+
+            if (!string.IsNullOrEmpty(_exportModalErrorMessage))
+            {
+                ImGui.Spacing();
+                ImGui.PushStyleColor(ImGuiCol.Text, MuteStudioTheme.ErrorTextColor);
+                ImGui.TextWrapped(_exportModalErrorMessage);
+                ImGui.PopStyleColor();
+            }
+
+            ImGui.Separator();
+
+            if (ImGui.Button("Export Release Bundle"u8))
+            {
+                if (onExportReleaseBundle != null)
+                {
+                    var res = onExportReleaseBundle(
+                        _exportOutputDirBuffer,
+                        _exportPlayerTemplateDirBuffer,
+                        _exportPortableSaves,
+                        _exportStartFullscreen);
+                    if (res.Succeeded)
+                    {
+                        _exportModalErrorMessage = null;
+                        ImGui.CloseCurrentPopup();
+                    }
+                    else
+                    {
+                        _exportModalErrorMessage = res.ErrorMessage ?? "Release Bundle export failed.";
+                    }
+                }
+            }
+
+            ImGui.SameLine();
+            if (ImGui.Button("Pack .mpak Only"u8))
+            {
+                if (onPackMpakOnly != null)
+                {
+                    var res = onPackMpakOnly();
+                    if (res.Succeeded)
+                    {
+                        _exportModalErrorMessage = null;
+                        ImGui.CloseCurrentPopup();
+                    }
+                    else
+                    {
+                        _exportModalErrorMessage = res.ErrorMessage ?? "Failed to pack .mpak archive.";
+                    }
+                }
+                else
+                {
+                    try
+                    {
+                        onSaveProject();
+                        string buildDir = Path.Combine(project.RootDirectory, "build");
+                        string mpakOut = Path.Combine(buildDir, $"{MuteReleaseExporter.SanitizeExecutableBaseName(project.Settings.Title)}.mpak");
+                        int count = MuteArchivePacker.PackProject(project, mpakOut, excludeDirectory: buildDir);
+                        onSetStatusMessage($"Packed {count} files into obfuscated archive: {mpakOut}");
+                        _exportModalErrorMessage = null;
+                        ImGui.CloseCurrentPopup();
+                    }
+                    catch (Exception ex)
+                    {
+                        _exportModalErrorMessage = $"Failed to pack .mpak archive: {ex.Message}";
+                        onSetStatusMessage(_exportModalErrorMessage);
+                    }
+                }
+            }
+
+            ImGui.SameLine();
+            if (ImGui.Button("Test Packed Build"u8))
+            {
+                if (onTestPackedBuild != null)
+                {
+                    var res = onTestPackedBuild(_exportPlayerTemplateDirBuffer);
+                    if (res.Succeeded)
+                    {
+                        _exportModalErrorMessage = null;
+                        ImGui.CloseCurrentPopup();
+                    }
+                    else
+                    {
+                        _exportModalErrorMessage = res.ErrorMessage ?? "Test Packed Build failed.";
+                    }
+                }
+            }
+
+            ImGui.SameLine();
+            if (ImGui.Button("Close##ExportReleaseClose"u8))
+            {
+                _exportModalErrorMessage = null;
+                ImGui.CloseCurrentPopup();
+            }
+
             ImGui.EndPopup();
         }
     }

@@ -196,7 +196,10 @@ public sealed class MuteLivePlayer
     public string? PendingChoiceVariable { get; private set; }
     public IReadOnlyList<MuteLiveChoiceOption> ActiveChoices => _activeChoices;
 
-    public bool IsWaitingForInteractivePrompt => WaitingForTextInput || WaitingForChoiceInput;
+    public bool WaitingForCredits { get; private set; }
+    public string? PendingCreditsKey { get; private set; }
+
+    public bool IsWaitingForInteractivePrompt => WaitingForTextInput || WaitingForChoiceInput || WaitingForCredits;
     public bool IsWaitingForAnyClick => !IsFinished && !IsWaitingForInteractivePrompt && (WaitingForInlineStopClick || WaitingForBeatClick);
     public bool IsAnimating => !IsFinished && !IsWaitingForInteractivePrompt && (IsInTransition || IsInStagePause || IsTypewriting || IsInInlinePause);
 
@@ -230,6 +233,8 @@ public sealed class MuteLivePlayer
         PendingInputPlaceholder = string.Empty;
         WaitingForChoiceInput = false;
         PendingChoiceVariable = null;
+        WaitingForCredits = false;
+        PendingCreditsKey = null;
         _activeChoices.Clear();
         _history.Clear();
         _decisionJournal.Clear();
@@ -513,6 +518,8 @@ public sealed class MuteLivePlayer
         string decisionStoryline = CurrentStorylineName;
         WaitingForChoiceInput = false;
         PendingChoiceVariable = null;
+        WaitingForCredits = false;
+        PendingCreditsKey = null;
         _activeChoices.Clear();
 
         var histEntry = new MuteHistoryEntry(
@@ -532,6 +539,23 @@ public sealed class MuteLivePlayer
         _activeDecisionJournalCount = _decisionJournal.Count;
 
         MuteStoryEvaluator.ApplySubmittedChoice(_script, targetVar, chosenKey, CurrentStage);
+        EnterOpSequence(_pc + 1);
+        return true;
+    }
+
+    /// <summary>
+    /// Completes an active <c>credits "..."</c> handoff and advances execution to the next runtime op
+    /// (either resuming post-credits beats or cleanly finishing the storyline/script).
+    /// </summary>
+    public bool CompleteCredits()
+    {
+        if (!IsActive || _script == null || !WaitingForCredits)
+            return false;
+
+        _autoReadElapsed = 0.0;
+        TruncateRollForwardBranch();
+        WaitingForCredits = false;
+        PendingCreditsKey = null;
         EnterOpSequence(_pc + 1);
         return true;
     }
@@ -924,6 +948,16 @@ public sealed class MuteLivePlayer
                     MarkFinishedFromRollbackTail();
                     return;
                 }
+
+                case MuteCreditsRuntimeOp creditsOp:
+                    CurrentLine = creditsOp.Line;
+                    ResetBeatRuntimeTimers();
+                    PreviousStage = null;
+                    SyncStorylineLocationAndSeenState(pc);
+                    WaitingForCredits = true;
+                    PendingCreditsKey = creditsOp.TargetCredits;
+                    MarkFinishedFromRollbackTail();
+                    return;
 
                 case MuteHaltRuntimeOp haltOp:
                     CurrentLine = haltOp.Line;
@@ -1320,6 +1354,8 @@ public sealed class MuteLivePlayer
         PendingInputPlaceholder = string.Empty;
         WaitingForChoiceInput = false;
         PendingChoiceVariable = null;
+        WaitingForCredits = false;
+        PendingCreditsKey = null;
         _activeChoices.Clear();
         TransitionDurationSeconds = 0.0;
         TransitionRemainingSeconds = 0.0;
@@ -1654,6 +1690,12 @@ public sealed class MuteLivePlayer
             }
 
             // Step replay forward
+            if (replay.WaitingForCredits)
+            {
+                replay.CompleteCredits();
+                continue;
+            }
+
             if (replay.WaitingForChoiceInput)
             {
                 int matchedIdx = FindMatchingJournalDecision(
@@ -1873,6 +1915,8 @@ public sealed class MuteLivePlayer
         PendingInputPlaceholder = source.PendingInputPlaceholder;
         WaitingForChoiceInput = source.WaitingForChoiceInput;
         PendingChoiceVariable = source.PendingChoiceVariable;
+        WaitingForCredits = source.WaitingForCredits;
+        PendingCreditsKey = source.PendingCreditsKey;
 
         _segments.Clear();
         _segments.AddRange(source._segments);

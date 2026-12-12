@@ -592,6 +592,9 @@ public static class MuteStoryEvaluator
                         return InspectFlowSignal.Halt;
                     break;
 
+                case MuteCreditsStatement:
+                    break;
+
                 case MuteWhileStatement whileStmt:
                 {
                     if (targetIsInsideAnyStoryline && statements == script.Statements)
@@ -1241,6 +1244,10 @@ public static class MuteStoryEvaluator
             else if (op is MuteJumpStorylineRuntimeOp storyJump)
             {
                 sig.Append("J:").Append(storyJump.TargetStoryline).Append(';');
+            }
+            else if (op is MuteCreditsRuntimeOp creditsOp)
+            {
+                sig.Append("CR:").Append(creditsOp.TargetCredits).Append(';');
             }
         }
 

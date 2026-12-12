@@ -1,6 +1,6 @@
 # Pending Human Decisions (`docs/PENDING_DECISIONS.md`)
 
-**Next ID:** DEC-004
+**Next ID:** DEC-005
 
 Open creative, art, UX, and product-direction items that autonomous runs must treat as Do-Not-Guess zones until decided by the human developer.
 
@@ -18,3 +18,8 @@ Open creative, art, UX, and product-direction items that autonomous runs must tr
   - **Area / Seam:** `src/MuteEngine.Runtime/Audio/MuteAudioService.cs`, `src/MuteEngine.Player/MutePlayerPreferences.cs`
   - **What's Ready:** Master Volume slider + mute persistence in `player-prefs.json` and `MuteAudioService.Volume` mixer gain are wired and tested; `MuteAudioService` already keeps separate `_bgmTrack` and `_sfxTrack` tracks.
   - **Human Action Needed:** Confirm whether Preferences should stay a single Master Volume slider or expand `MuteAudioService` + `player-prefs.json` to independent Master / BGM / SFX sliders.
+
+- **`DEC-004` `[FEEL/UX]` — Sample `.mcredits` Content & Scrolling Credits Visual Pacing**
+  - **Area / Seam:** `samples/MuteSampleProject/scripts/`, `src/MuteEngine.Runtime/Stage/MuteCreditsOverlay.cs`
+  - **What's Ready:** Declarative `.mcredits` parser, `.mscript` `credits "..."` verb, `MuteCreditsOverlay` (bg, BGM, headings, `Role: Name` split columns, rich text, inline images, `3x` fast-forward, click/`Esc` skip), Player Title Screen `Credits` button, and Studio Play Live preview are implemented and tested.
+  - **Human Action Needed:** Decide whether to author a sample `scripts/credits.mcredits` for `MuteSampleProject` (activating the Title Screen `Credits` button) and playtest `MuteCreditsOverlay` scroll speed, heading/role column spacing, and inline image sizing.

@@ -160,7 +160,8 @@ public sealed class StagePreviewPanel
         Action<string>? onSubmitLiveInput = null,
         Action<int>? onSubmitLiveChoice = null,
         Action? onPlayLiveRollback = null,
-        Action? onPlayLiveRollForward = null)
+        Action? onPlayLiveRollForward = null,
+        MuteCreditsOverlay? creditsOverlay = null)
     {
         ImGui.SetNextWindowPos(new float2(x, y), ImGuiCond.Always);
         ImGui.SetNextWindowSize(new float2(width, height), ImGuiCond.Always);
@@ -231,23 +232,26 @@ public sealed class StagePreviewPanel
             ImGui.Separator();
 
             // Render the game stage into a true offscreen render target at exact (renderW x renderH) pixels.
-            // When previewCrispUi is enabled, stage art renders at (renderW x renderH) while responsive UI renders at native viewport pixels.
+            // Skip offscreen GPU render when scrolling credits opaquely cover the entire stage.
+            bool creditsActive = isPlayLive && creditsOverlay is { IsActive: true };
             bool renderDialogueInOffscreenTarget = !previewCrispUi;
-            var stageTarget = renderer.AcquireStageRenderTarget(
-                renderW,
-                renderH,
-                (stageDl, offMin, offMax, stageFont) => DrawStageOffscreenContent(
-                    stageDl,
-                    offMin,
-                    offMax,
-                    stageFont,
-                    currentTimeSeconds,
-                    project,
-                    stageState,
-                    livePlayer,
-                    isPlayLive,
-                    renderDialogueInOffscreenTarget,
-                    renderer));
+            MuteStageRenderTarget stageTarget = creditsActive
+                ? default
+                : renderer.AcquireStageRenderTarget(
+                    renderW,
+                    renderH,
+                    (stageDl, offMin, offMax, stageFont) => DrawStageOffscreenContent(
+                        stageDl,
+                        offMin,
+                        offMax,
+                        stageFont,
+                        currentTimeSeconds,
+                        project,
+                        stageState,
+                        livePlayer,
+                        isPlayLive,
+                        renderDialogueInOffscreenTarget,
+                        renderer));
 
             float2 avail = ImGui.GetContentRegionAvail();
             float availW = MathF.Max(32.0f, avail.X);
@@ -274,7 +278,8 @@ public sealed class StagePreviewPanel
                     onSubmitLiveInput,
                     onSubmitLiveChoice,
                     onPlayLiveRollback,
-                    onPlayLiveRollForward);
+                    onPlayLiveRollForward,
+                    creditsOverlay);
             }
             else
             {
@@ -321,7 +326,8 @@ public sealed class StagePreviewPanel
                     onSubmitLiveInput,
                     onSubmitLiveChoice,
                     onPlayLiveRollback,
-                    onPlayLiveRollForward);
+                    onPlayLiveRollForward,
+                    creditsOverlay);
             }
         }
         ImGui.End();
@@ -354,7 +360,8 @@ public sealed class StagePreviewPanel
         Action<string>? onSubmitLiveInput,
         Action<int>? onSubmitLiveChoice,
         Action? onPlayLiveRollback,
-        Action? onPlayLiveRollForward)
+        Action? onPlayLiveRollForward,
+        MuteCreditsOverlay? creditsOverlay)
     {
         var fbScale = ImGui.GetIO().DisplayFramebufferScale;
         float dpiX = fbScale.X > 0.01f ? fbScale.X : 1.0f;
@@ -400,7 +407,8 @@ public sealed class StagePreviewPanel
                 onSubmitLiveInput,
                 onSubmitLiveChoice,
                 onPlayLiveRollback,
-                onPlayLiveRollForward);
+                onPlayLiveRollForward,
+                creditsOverlay);
             return;
         }
 
@@ -468,7 +476,8 @@ public sealed class StagePreviewPanel
                 onSubmitLiveInput,
                 onSubmitLiveChoice,
                 onPlayLiveRollback,
-                onPlayLiveRollForward);
+                onPlayLiveRollForward,
+                creditsOverlay);
         }
         ImGui.EndChild();
     }
@@ -488,7 +497,8 @@ public sealed class StagePreviewPanel
         Action<string>? onSubmitLiveInput = null,
         Action<int>? onSubmitLiveChoice = null,
         Action? onPlayLiveRollback = null,
-        Action? onPlayLiveRollForward = null)
+        Action? onPlayLiveRollForward = null,
+        MuteCreditsOverlay? creditsOverlay = null)
     {
         _audioSliderOpen = false;
         IsResolutionPopupOpen = false;
@@ -504,22 +514,26 @@ public sealed class StagePreviewPanel
         _lastStageRenderSize = new int2(renderW, renderH);
 
         // Render the game stage at the active debug resolution even in Fullscreen so 360p/480p/720p/1080p can be compared fullscreen
+        // Skip offscreen GPU render when scrolling credits opaquely cover the entire stage.
+        bool creditsActive = creditsOverlay is { IsActive: true };
         bool renderDialogueInOffscreenTarget = !previewCrispUi;
-        var stageTarget = renderer.AcquireStageRenderTarget(
-            renderW,
-            renderH,
-            (stageDl, offMin, offMax, stageFont) => DrawStageOffscreenContent(
-                stageDl,
-                offMin,
-                offMax,
-                stageFont,
-                currentTimeSeconds,
-                project,
-                stageState,
-                livePlayer,
-                isPlayLive: true,
-                renderDialogueInOffscreenTarget,
-                renderer));
+        MuteStageRenderTarget stageTarget = creditsActive
+            ? default
+            : renderer.AcquireStageRenderTarget(
+                renderW,
+                renderH,
+                (stageDl, offMin, offMax, stageFont) => DrawStageOffscreenContent(
+                    stageDl,
+                    offMin,
+                    offMax,
+                    stageFont,
+                    currentTimeSeconds,
+                    project,
+                    stageState,
+                    livePlayer,
+                    isPlayLive: true,
+                    renderDialogueInOffscreenTarget,
+                    renderer));
 
         ImGui.SetNextWindowPos(new float2(0, 0), ImGuiCond.Always);
         ImGui.SetNextWindowSize(displaySize, ImGuiCond.Always);
@@ -573,7 +587,8 @@ public sealed class StagePreviewPanel
                 onSubmitLiveInput,
                 onSubmitLiveChoice,
                 onPlayLiveRollback,
-                onPlayLiveRollForward);
+                onPlayLiveRollForward,
+                creditsOverlay);
         }
         ImGui.End();
 
@@ -605,12 +620,15 @@ public sealed class StagePreviewPanel
         Action<string>? onSubmitLiveInput,
         Action<int>? onSubmitLiveChoice,
         Action? onPlayLiveRollback,
-        Action? onPlayLiveRollForward)
+        Action? onPlayLiveRollForward,
+        MuteCreditsOverlay? creditsOverlay)
     {
         float stageW = MathF.Max(1.0f, stageMax.X - stageMin.X);
         float stageH = MathF.Max(1.0f, stageMax.Y - stageMin.Y);
         UpdateStageClickSuppressionGuard();
+        bool creditsActive = isPlayLive && creditsOverlay is { IsActive: true };
         bool waitingForInput = isPlayLive &&
+                               !creditsActive &&
                                (livePlayer is { WaitingForTextInput: true } or { WaitingForChoiceInput: true } || _isBacklogOpen);
 
         var mp = ImGui.GetIO().MousePos;
@@ -645,7 +663,7 @@ public sealed class StagePreviewPanel
         }
 
         // Ren'Py-style Play Live Rollback / Roll-Forward on Scroll Up / Scroll Down when Backlog is closed
-        if (isPlayLive && livePlayer is { IsActive: true } && !_isBacklogOpen &&
+        if (isPlayLive && !creditsActive && livePlayer is { IsActive: true } && !_isBacklogOpen &&
             pointerInsideStage && !insideAudioOverlay && !anyPopupOpen)
         {
             float wheel = ImGui.GetIO().MouseWheel;
@@ -665,92 +683,109 @@ public sealed class StagePreviewPanel
             }
         }
 
-        CompositeStageTargetOrFallback(
-            dl,
-            stageMin,
-            stageMax,
-            currentTimeSeconds,
-            project,
-            stageState,
-            livePlayer,
-            isPlayLive,
-            previewCrispUi,
-            renderH,
-            stageTarget,
-            renderer);
-
-        float badgeScaleY = MathF.Max(1.0f, badgeBoundsMax.Y - badgeBoundsMin.Y) / MuteDialogueStyle.VirtualHeight;
-        dl.PushClipRect(stageMin, stageMax, true);
-        DrawPlayLiveStageBadges(
-            dl,
-            badgeBoundsMin,
-            badgeBoundsMax,
-            badgeScaleY,
-            livePlayer,
-            isPlayLive,
-            isSkipping,
-            isFullscreen,
-            fullscreenElapsedSeconds,
-            previewResolution,
-            renderW,
-            renderH);
-        dl.PopClipRect();
-
         var stageStyle = ResolveVisualStyleForProject(project);
-        DrawBacklogButtonAndOverlayIfActive(
-            dl,
-            badgeBoundsMin,
-            badgeBoundsMax,
-            currentTimeSeconds,
-            livePlayer,
-            isPlayLive,
-            renderer,
-            stageStyle);
-
-        if (!_isBacklogOpen)
+        if (creditsActive && creditsOverlay != null)
         {
-            dl.PushClipRect(badgeBoundsMin, badgeBoundsMax, true);
-            if (_promptRenderer.UpdateAndDrawLiveTextInputOverlay(
-                    dl,
-                    stageMin,
-                    stageMax,
-                    badgeBoundsMin,
-                    badgeBoundsMax,
-                    renderH,
-                    stageState,
-                    livePlayer,
-                    isPlayLive,
-                    LastDialogueUiVisible,
-                    renderer,
-                    stageStyle,
-                    onSubmitLiveInput,
-                    widgetIdPrefix: "##LiveStage"))
-            {
-                _suppressStageClickUntilMouseUp = true;
-            }
+            MuteFontFamily stageFonts = ResolveStageFontFamily(renderer, renderer.StageDialogueFont);
+            creditsOverlay.Draw(
+                dl,
+                stageMin,
+                stageMax,
+                currentTimeSeconds,
+                project,
+                renderer,
+                stageFonts,
+                stageStyle,
+                allowClickSkip: false);
+        }
+        else
+        {
+            CompositeStageTargetOrFallback(
+                dl,
+                stageMin,
+                stageMax,
+                currentTimeSeconds,
+                project,
+                stageState,
+                livePlayer,
+                isPlayLive,
+                previewCrispUi,
+                renderH,
+                stageTarget,
+                renderer);
 
-            if (_promptRenderer.UpdateAndDrawChoiceOverlay(
-                    dl,
-                    _stageRenderer,
-                    stageMin,
-                    stageMax,
-                    badgeBoundsMin,
-                    badgeBoundsMax,
-                    renderH,
-                    currentTimeSeconds,
-                    stageState,
-                    livePlayer,
-                    isPlayLive,
-                    LastDialogueUiVisible,
-                    renderer,
-                    stageStyle,
-                    onSubmitLiveChoice,
-                    blockClickOnOpenFrame: true,
-                    widgetIdPrefix: "##LiveChoiceCard_"))
-            {
-                _suppressStageClickUntilMouseUp = true;
-            }
+            float badgeScaleY = MathF.Max(1.0f, badgeBoundsMax.Y - badgeBoundsMin.Y) / MuteDialogueStyle.VirtualHeight;
+            dl.PushClipRect(stageMin, stageMax, true);
+            DrawPlayLiveStageBadges(
+                dl,
+                badgeBoundsMin,
+                badgeBoundsMax,
+                badgeScaleY,
+                livePlayer,
+                isPlayLive,
+                isSkipping,
+                isFullscreen,
+                fullscreenElapsedSeconds,
+                previewResolution,
+                renderW,
+                renderH);
             dl.PopClipRect();
+
+            DrawBacklogButtonAndOverlayIfActive(
+                dl,
+                badgeBoundsMin,
+                badgeBoundsMax,
+                currentTimeSeconds,
+                livePlayer,
+                isPlayLive,
+                renderer,
+                stageStyle);
+
+            if (!_isBacklogOpen)
+            {
+                dl.PushClipRect(badgeBoundsMin, badgeBoundsMax, true);
+                if (_promptRenderer.UpdateAndDrawLiveTextInputOverlay(
+                        dl,
+                        stageMin,
+                        stageMax,
+                        badgeBoundsMin,
+                        badgeBoundsMax,
+                        renderH,
+                        stageState,
+                        livePlayer,
+                        isPlayLive,
+                        LastDialogueUiVisible,
+                        renderer,
+                        stageStyle,
+                        onSubmitLiveInput,
+                        widgetIdPrefix: "##LiveStage"))
+                {
+                    _suppressStageClickUntilMouseUp = true;
+                }
+
+                if (_promptRenderer.UpdateAndDrawChoiceOverlay(
+                        dl,
+                        _stageRenderer,
+                        stageMin,
+                        stageMax,
+                        badgeBoundsMin,
+                        badgeBoundsMax,
+                        renderH,
+                        currentTimeSeconds,
+                        stageState,
+                        livePlayer,
+                        isPlayLive,
+                        LastDialogueUiVisible,
+                        renderer,
+                        stageStyle,
+                        onSubmitLiveChoice,
+                        blockClickOnOpenFrame: true,
+                        widgetIdPrefix: "##LiveChoiceCard_"))
+                {
+                    _suppressStageClickUntilMouseUp = true;
+                }
+                dl.PopClipRect();
+            }
         }
 
         if (!isFullscreen)

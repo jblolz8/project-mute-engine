@@ -14,7 +14,8 @@ namespace MuteEngine.Player;
 public enum MutePlayerScreen
 {
     Title = 0,
-    Playing = 1
+    Playing = 1,
+    Credits = 2
 }
 
 public enum MutePlayerOverlay
@@ -72,6 +73,7 @@ public sealed class MutePlayerApp : IDisposable
     private readonly MuteStageRenderer _stageRenderer = new();
     private readonly MuteStagePromptRenderer _promptRenderer = new();
     private readonly StageBacklogOverlay _backlogOverlay = new();
+    private readonly MuteCreditsOverlay _creditsOverlay = new();
     private readonly Queue<QueuedKeyEvent> _pendingKeys = new();
     private readonly Queue<char> _pendingChars = new();
     private readonly Dictionary<string, (float2 Min, float2 Max)> _lastHudButtonRects = new(StringComparer.OrdinalIgnoreCase);
@@ -84,6 +86,7 @@ public sealed class MutePlayerApp : IDisposable
 
     private MutePlayerScreen _screen = MutePlayerScreen.Title;
     private MutePlayerOverlay _overlay = MutePlayerOverlay.None;
+    private bool _creditsOpenedFromStory;
     private bool _isQuitRequested;
     private bool _isUiHidden;
     private bool _isSkipToggled;
@@ -125,6 +128,7 @@ public sealed class MutePlayerApp : IDisposable
     public IReadOnlyDictionary<string, (float2 Min, float2 Max)> LastTitleButtonRects => _lastTitleButtonRects;
     public IReadOnlyList<(float2 Min, float2 Max)> LastChoiceButtonRects => _promptRenderer.LastChoiceButtonRects;
     public MuteLivePlayer LivePlayer => _livePlayer;
+    public MuteCreditsOverlay CreditsOverlay => _creditsOverlay;
     public MutePlayerSkin Skin => _skin;
     public MutePlayerPreferences Preferences => _preferences;
     public MuteSaveStore SaveStore => _saveStore;
@@ -208,9 +212,20 @@ public sealed class MutePlayerApp : IDisposable
             if (_livePlayer.IsWaitingForInteractivePrompt)
                 _isUiHidden = false;
             SyncChoicePromptGraceTracking(now);
+            TryEnterStoryCreditsIfPending();
             HandleEndOfScriptIfFinished();
             if (_screen == MutePlayerScreen.Playing)
                 SyncPlayingAudio();
+        }
+        else if (_screen == MutePlayerScreen.Credits && _overlay == MutePlayerOverlay.None)
+        {
+            bool fastForward = IsCreditsFastForwardKeyHeld();
+            if (_creditsOverlay.Update(dt, fastForward))
+            {
+                CompleteActiveCredits();
+            }
+            if (_screen == MutePlayerScreen.Credits)
+                SyncCreditsAudio();
         }
         else if (_screen == MutePlayerScreen.Title)
         {
@@ -231,6 +246,8 @@ public sealed class MutePlayerApp : IDisposable
 
         _preferences.ApplyToLivePlayer(_livePlayer);
         _livePlayer.AutoReadEnabled = false;
+        _creditsOverlay.Stop();
+        _creditsOpenedFromStory = false;
         _isSkipToggled = false;
         _isUiHidden = false;
         _overlay = MutePlayerOverlay.None;
@@ -242,14 +259,34 @@ public sealed class MutePlayerApp : IDisposable
         _livePlayer.StartFromBeginning(_entryScript, _scriptIndex, _project.Settings.EntryStoryline);
         _screen = MutePlayerScreen.Playing;
         SyncChoicePromptGraceTracking(GetNowSeconds());
+        TryEnterStoryCreditsIfPending();
 
-        if (_livePlayer.IsFinished)
+        if (_screen == MutePlayerScreen.Playing && _livePlayer.IsFinished)
         {
             ReturnToTitle();
             return;
         }
 
-        SyncPlayingAudio();
+        if (_screen == MutePlayerScreen.Playing)
+            SyncPlayingAudio();
+    }
+
+    public bool StartTitleCredits()
+    {
+        if (!MuteCreditsParser.TryLoadFromProject(_project, "credits", out var doc))
+            return false;
+
+        _livePlayer.AutoReadEnabled = false;
+        _isSkipToggled = false;
+        _isUiHidden = false;
+        _overlay = MutePlayerOverlay.None;
+        _pendingOverwriteSlotId = null;
+        _creditsOpenedFromStory = false;
+        _suppressStageClickUntilMouseUp = true;
+        _creditsOverlay.Start(doc, "credits");
+        _screen = MutePlayerScreen.Credits;
+        SyncCreditsAudio();
+        return true;
     }
 
     public bool ContinueMostRecentSave()
@@ -263,7 +300,7 @@ public sealed class MutePlayerApp : IDisposable
 
     public bool QuickSave()
     {
-        if (_screen != MutePlayerScreen.Playing || !_livePlayer.IsActive || _livePlayer.IsFinished)
+        if (_screen != MutePlayerScreen.Playing || !_livePlayer.IsActive || _livePlayer.IsFinished || _livePlayer.WaitingForCredits)
             return false;
 
         try
@@ -296,7 +333,7 @@ public sealed class MutePlayerApp : IDisposable
 
     public bool SaveToSlot(string slotId)
     {
-        if (_screen != MutePlayerScreen.Playing || !_livePlayer.IsActive || _livePlayer.IsFinished)
+        if (_screen != MutePlayerScreen.Playing || !_livePlayer.IsActive || _livePlayer.IsFinished || _livePlayer.WaitingForCredits)
             return false;
         if (!MuteSaveStore.IsValidSlotId(slotId))
             return false;
@@ -375,6 +412,8 @@ public sealed class MutePlayerApp : IDisposable
 
         _preferences.ApplyToLivePlayer(_livePlayer);
         _livePlayer.AutoReadEnabled = false;
+        _creditsOverlay.Stop();
+        _creditsOpenedFromStory = false;
         _isSkipToggled = false;
         _isUiHidden = false;
         _overlay = MutePlayerOverlay.None;
@@ -418,6 +457,8 @@ public sealed class MutePlayerApp : IDisposable
     {
         _livePlayer.AutoReadEnabled = false;
         _livePlayer.Stop();
+        _creditsOverlay.Stop();
+        _creditsOpenedFromStory = false;
         _isSkipToggled = false;
         _isUiHidden = false;
         _overlay = MutePlayerOverlay.None;
@@ -547,6 +588,13 @@ public sealed class MutePlayerApp : IDisposable
                 if (_overlay != MutePlayerOverlay.None)
                 {
                     CloseOverlay();
+                    continue;
+                }
+
+                if (_screen == MutePlayerScreen.Credits)
+                {
+                    _creditsOverlay.Skip();
+                    CompleteActiveCredits();
                     continue;
                 }
 
@@ -733,6 +781,10 @@ public sealed class MutePlayerApp : IDisposable
             {
                 DrawTitleScreen(dl, stageMin, stageMax);
             }
+            else if (_screen == MutePlayerScreen.Credits)
+            {
+                DrawCreditsScreen(dl, stageMin, stageMax, now);
+            }
             else
             {
                 DrawPlayingScreen(dl, stageMin, stageMax, now);
@@ -806,14 +858,20 @@ public sealed class MutePlayerApp : IDisposable
 
         // Title Menu Buttons (only interactive when no overlay is open)
         bool hasAnySave = GetSlotSummaries().Count > 0;
-        (string Id, string Label, bool Enabled, Action OnClick)[] menuItems =
-        [
+        bool hasDefaultCredits = _project.CreditsKeys.Contains("credits");
+        var menuList = new List<(string Id, string Label, bool Enabled, Action OnClick)>(6)
+        {
             ("Start", "Start", true, StartNewGame),
             ("Continue", "Continue", hasAnySave, () => ContinueMostRecentSave()),
             ("Load", "Load", true, () => OpenOverlay(MutePlayerOverlay.LoadGrid)),
-            ("Preferences", "Preferences", true, () => OpenOverlay(MutePlayerOverlay.Preferences)),
-            ("Quit", "Quit", true, () => _isQuitRequested = true)
-        ];
+            ("Preferences", "Preferences", true, () => OpenOverlay(MutePlayerOverlay.Preferences))
+        };
+        if (hasDefaultCredits)
+        {
+            menuList.Add(("Credits", "Credits", true, () => StartTitleCredits()));
+        }
+        menuList.Add(("Quit", "Quit", true, () => _isQuitRequested = true));
+        var menuItems = menuList.ToArray();
 
         float btnFontSize = Math.Clamp(MathF.Round(21.0f * scaleY), 13.0f, 32.0f);
         float maxBtnW = MathF.Max(1.0f, stageW * 0.65f);
@@ -872,6 +930,32 @@ public sealed class MutePlayerApp : IDisposable
         ImGui.PopFont();
 
         dl.PopClipRect();
+    }
+
+    private void DrawCreditsScreen(ImDrawListPtr dl, float2 stageMin, float2 stageMax, double now)
+    {
+        _lastTitleButtonRects.Clear();
+        _lastHudButtonRects.Clear();
+        _lastHudStripMin = default;
+        _lastHudStripMax = default;
+
+        MuteFontFamily stageFonts = MuteStageRenderer.ResolveStageFontFamily(_renderer, _renderer.StageDialogueFont);
+        bool clickedToSkip = _creditsOverlay.Draw(
+            dl,
+            stageMin,
+            stageMax,
+            now,
+            _project,
+            _renderer,
+            stageFonts,
+            _skin.StageStyle,
+            allowClickSkip: _overlay == MutePlayerOverlay.None && !_suppressStageClickUntilMouseUp);
+
+        if (clickedToSkip)
+        {
+            _creditsOverlay.Skip();
+            CompleteActiveCredits();
+        }
     }
 
     private void DrawPlayingScreen(ImDrawListPtr dl, float2 stageMin, float2 stageMax, double now)
@@ -1513,6 +1597,7 @@ public sealed class MutePlayerApp : IDisposable
         if (_livePlayer.IsWaitingForInteractivePrompt)
             _isUiHidden = false;
         SyncChoicePromptGraceTracking(GetNowSeconds());
+        TryEnterStoryCreditsIfPending();
         HandleEndOfScriptIfFinished();
         if (_screen == MutePlayerScreen.Playing)
             SyncPlayingAudio();
@@ -1567,6 +1652,7 @@ public sealed class MutePlayerApp : IDisposable
             if (_livePlayer.IsWaitingForInteractivePrompt)
                 _isUiHidden = false;
             SyncChoicePromptGraceTracking(GetNowSeconds());
+            TryEnterStoryCreditsIfPending();
             HandleEndOfScriptIfFinished();
             if (_screen == MutePlayerScreen.Playing)
                 SyncPlayingAudio();
@@ -1584,6 +1670,7 @@ public sealed class MutePlayerApp : IDisposable
             if (_livePlayer.IsWaitingForInteractivePrompt)
                 _isUiHidden = false;
             SyncChoicePromptGraceTracking(GetNowSeconds());
+            TryEnterStoryCreditsIfPending();
             HandleEndOfScriptIfFinished();
             if (_screen == MutePlayerScreen.Playing)
                 SyncPlayingAudio();
@@ -1602,6 +1689,65 @@ public sealed class MutePlayerApp : IDisposable
             ReturnToTitle();
         }
     }
+
+    private void TryEnterStoryCreditsIfPending()
+    {
+        int safety = 0;
+        while (_screen == MutePlayerScreen.Playing && _livePlayer.WaitingForCredits && safety++ < 64)
+        {
+            string key = _livePlayer.PendingCreditsKey ?? "credits";
+            if (MuteCreditsParser.TryLoadFromProject(_project, key, out var doc))
+            {
+                _creditsOverlay.Start(doc, key);
+                _creditsOpenedFromStory = true;
+                _isSkipToggled = false;
+                _livePlayer.AutoReadEnabled = false;
+                _isUiHidden = false;
+                _overlay = MutePlayerOverlay.None;
+                _suppressStageClickUntilMouseUp = true;
+                _screen = MutePlayerScreen.Credits;
+                SyncCreditsAudio();
+                return;
+            }
+
+            ShowToast($"Credits file '{key}.mcredits' not found.");
+            _livePlayer.CompleteCredits();
+        }
+    }
+
+    private void CompleteActiveCredits()
+    {
+        _creditsOverlay.Stop();
+        _suppressStageClickUntilMouseUp = true;
+
+        if (_creditsOpenedFromStory)
+        {
+            _creditsOpenedFromStory = false;
+            _livePlayer.CompleteCredits();
+            if (_livePlayer.IsFinished)
+            {
+                ReturnToTitle();
+            }
+            else
+            {
+                _screen = MutePlayerScreen.Playing;
+                SyncChoicePromptGraceTracking(GetNowSeconds());
+                TryEnterStoryCreditsIfPending();
+                if (_screen == MutePlayerScreen.Playing)
+                    SyncPlayingAudio();
+            }
+        }
+        else
+        {
+            ReturnToTitle();
+        }
+    }
+
+    private void SyncCreditsAudio() =>
+        _creditsOverlay.SyncAudio(_audio, _project);
+
+    private bool IsCreditsFastForwardKeyHeld() =>
+        MuteCreditsOverlay.IsFastForwardInputHeld(_window);
 
     private void SyncChoicePromptGraceTracking(double now)
     {

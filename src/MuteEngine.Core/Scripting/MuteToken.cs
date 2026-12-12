@@ -9,6 +9,7 @@ public enum MuteTokenKind
     KeywordStoryline,
     KeywordJump,
     KeywordReturn,
+    KeywordCredits,
     KeywordInput,
     KeywordInputText,
     KeywordInputChoice,
@@ -115,7 +116,7 @@ public static class MuteKeywords
     {
         // Declarations, storylines, input & control flow
         "global", "char", "storyline", "input", "input_text", "input_choice",
-        "label", "jump", "call", "return", "choice",
+        "label", "jump", "call", "return", "credits", "choice",
         "if", "elif", "else", "switch", "case", "default",
         "while", "break", "continue",
         "set", "true", "false", "null", "none",

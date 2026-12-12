@@ -9,7 +9,8 @@ public enum MuteDocumentKind
 {
     MuteScript = 0,
     ProjectJson = 1,
-    MuteIgnore = 2
+    MuteIgnore = 2,
+    MuteCredits = 3
 }
 
 public readonly record struct PendingEditorInput(
@@ -51,6 +52,8 @@ public sealed class OpenScriptTab
             return MuteDocumentKind.ProjectJson;
         if (string.Equals(name, MuteProject.MuteIgnoreFileName, StringComparison.OrdinalIgnoreCase))
             return MuteDocumentKind.MuteIgnore;
+        if (MuteAssetTypes.IsCreditsFile(name))
+            return MuteDocumentKind.MuteCredits;
         return MuteDocumentKind.MuteScript;
     }
 
@@ -61,6 +64,7 @@ public sealed class OpenScriptTab
 
         string name = Path.GetFileName(fileNameOrPath.Trim());
         return MuteAssetTypes.IsScriptFile(name) ||
+               MuteAssetTypes.IsCreditsFile(name) ||
                string.Equals(name, MuteProject.ProjectFileName, StringComparison.OrdinalIgnoreCase) ||
                string.Equals(name, MuteProject.MuteIgnoreFileName, StringComparison.OrdinalIgnoreCase);
     }
@@ -1383,6 +1387,9 @@ public sealed class OpenScriptTab
                 break;
             case MuteDocumentKind.MuteIgnore:
                 formattedLines = MuteConfigValidator.FormatMuteIgnoreLines(Lines);
+                break;
+            case MuteDocumentKind.MuteCredits:
+                formattedLines = Lines.Select(static l => (l ?? string.Empty).TrimEnd()).ToList();
                 break;
             default:
                 formattedLines = MuteScriptFormatter.FormatLines(Lines);

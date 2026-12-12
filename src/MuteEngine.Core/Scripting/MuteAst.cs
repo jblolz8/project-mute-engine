@@ -182,6 +182,13 @@ public sealed record MuteJumpStatement(
 
 public sealed record MuteReturnStatement(int Line, int Col) : MuteStatement(Line);
 
+public sealed record MuteCreditsStatement(
+    string TargetCredits,
+    int Line,
+    int TargetCol,
+    bool IsExplicitTarget)
+    : MuteStatement(Line);
+
 public abstract record MuteRuntimeOp(int Line);
 
 public sealed record MuteBeatRuntimeOp(int BeatIndex, int Line) : MuteRuntimeOp(Line);
@@ -192,6 +199,7 @@ public sealed record MuteJumpIfFalseRuntimeOp(MuteExpr Condition, int TargetPc, 
 public sealed record MuteJumpIfEqualRuntimeOp(MuteExpr Left, MuteExpr Right, int TargetPc, int Line) : MuteRuntimeOp(Line);
 public sealed record MuteJumpRuntimeOp(int TargetPc, int Line) : MuteRuntimeOp(Line);
 public sealed record MuteJumpStorylineRuntimeOp(string TargetStoryline, int Line) : MuteRuntimeOp(Line);
+public sealed record MuteCreditsRuntimeOp(string TargetCredits, int Line) : MuteRuntimeOp(Line);
 public sealed record MuteHaltRuntimeOp(int Line) : MuteRuntimeOp(Line);
 
 public sealed class MuteParsedScript

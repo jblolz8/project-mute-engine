@@ -266,6 +266,7 @@ public sealed class MuteProject
     public HashSet<string> SfxKeys { get; } = new(StringComparer.Ordinal);
     public HashSet<string> UiKeys { get; } = new(StringComparer.Ordinal);
     public HashSet<string> FontKeys { get; } = new(StringComparer.Ordinal);
+    public HashSet<string> CreditsKeys { get; } = new(StringComparer.Ordinal);
     public Dictionary<string, HashSet<string>> CharacterExpressions { get; } = new(StringComparer.Ordinal);
     public Dictionary<string, string> ResolvedAssetPaths { get; } = new(StringComparer.OrdinalIgnoreCase);
 
@@ -650,7 +651,7 @@ public sealed class MuteProject
         }
         else
         {
-            if (MuteAssetTypes.IsScriptFile(ext))
+            if (MuteAssetTypes.IsScriptFile(ext) || MuteAssetTypes.IsCreditsFile(ext))
                 destinationFolder = ScriptsDirectory;
             else if (MuteAssetTypes.IsImageFile(ext))
                 destinationFolder = BackgroundsDirectory;
@@ -709,6 +710,7 @@ public sealed class MuteProject
         SfxKeys.Clear();
         UiKeys.Clear();
         FontKeys.Clear();
+        CreditsKeys.Clear();
         CharacterExpressions.Clear();
         ResolvedAssetPaths.Clear();
     }
@@ -856,6 +858,11 @@ public sealed class MuteProject
         {
             FontKeys.Add(key);
             ResolvedAssetPaths[$"font.{key}"] = resolvedPath;
+        }
+        else if (category == "scripts" && MuteAssetTypes.IsCreditsFile(ext))
+        {
+            CreditsKeys.Add(key);
+            ResolvedAssetPaths[$"credits.{key}"] = resolvedPath;
         }
         else if (category == "sprites" && MuteAssetTypes.IsImageFile(ext))
         {

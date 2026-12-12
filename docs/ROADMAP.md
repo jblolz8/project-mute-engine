@@ -31,7 +31,7 @@
    - [x] **Slice 1 — `.mpak` v2 Random-Access VFS & Stream Loaders:** Offset-indexed `MPAK200` reader (backward-compatible with `MPAK100`), `IMuteAssetProvider` (Disk vs. `.mpak`), `MuteImageDecoder` stream decoding, and `MuteAudioService` VFS bridge (SDL3_mixer native memory-IO, zero temp files).
    - [x] **Slice 2 — Headless Rollback, Save/Load & `persistent.json`:** `MuteLivePlayer` Rollback ring buffer (`Scroll Up` / `PageUp`), unified Beat Snapshot + Decision-Journal Save/Load, Auto-Read (`A`), Skip-Seen-Only default, and per-game `persistent.json`.
    - [x] **Slice 3 — Shared `MuteEngine.Runtime` & Native-Res `MuteEngine.Player`:** Extract shared runtime from Studio; build `MuteEngine.Player` rendering at native display resolution with Title Screen, quick HUD + `Esc` drawer, Save/Load grid, Preferences, Rollback, Backlog (`H`), and `assets/ui/` + `assets/fonts/` drop-in artist skinning.
-   - [ ] **Slice 4 — Declarative `.mcredits` & Studio 1-Click Release Export:** Scrolling `.mcredits` format + `.mscript` `credits "..."` verb + Studio Release Bundle export (`<GameTitle>.exe` + `game.mpak` + `release.mute.json`) and 1-click *"Test Packed Build"*.
+   - [x] **Slice 4 — Declarative `.mcredits` & Studio 1-Click Release Export:** Scrolling `.mcredits` format + `.mscript` `credits "..."` verb + Studio Release Bundle export (`<GameTitle>.exe` + `game.mpak` + `release.mute.json`) and 1-click *"Test Packed Build"*.
 2. **External Brush Importers for Art Studio:**
    - **Krita `.bundle` import** (`.kpp` presets + tip/grain assets mapped onto `MuteBrushPreset` & custom tip masks).
    - **ibisPaint & Clip Studio Paint brush QR code import** mapped into the same internal brush engine.

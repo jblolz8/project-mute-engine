@@ -3172,6 +3172,7 @@ public sealed class ScriptEditorPanel
                         {
                             MuteDocumentKind.ProjectJson => "Format project.mute.json (Shift+Alt+F)",
                             MuteDocumentKind.MuteIgnore => "Format .muteignore Rules (Shift+Alt+F)",
+                            MuteDocumentKind.MuteCredits => "Trim .mcredits Trailing Whitespace (Shift+Alt+F)",
                             _ => "Format .mscript Document (Shift+Alt+F)"
                         };
                         ImGui.SetTooltip(fmtTip);

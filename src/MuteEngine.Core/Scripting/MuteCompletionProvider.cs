@@ -18,7 +18,8 @@ public enum MuteCompletionKind
     HideTarget,
     ShowTarget,
     ClearTarget,
-    PauseDuration
+    PauseDuration,
+    Credits
 }
 
 public sealed record MuteCompletionItem(
@@ -52,6 +53,10 @@ public static class MuteCompletionProvider
 
         // Special case: inside `jump "<storyline>"` quotes -> suggest storyline names!
         if (TryBuildJumpStorylineQuoteCompletions(parsed, line, col, isManualTrigger, scriptIndex, results))
+            return results;
+
+        // Special case: inside `credits "<name>"` quotes -> suggest .mcredits keys!
+        if (TryBuildCreditsQuoteCompletions(line, col, project, results))
             return results;
 
         // 1. Scan prefix up to cursorCol to check if inside comment, string literal, or directive block
@@ -102,10 +107,10 @@ public static class MuteCompletionProvider
         if (inString)
             return results;
 
-        // Expression / Control-flow line completions (`if ...`, `else ...`, `input_text ...`, `jump ...`, `x = ...`)
+        // Expression / Control-flow line completions (`if ...`, `else ...`, `input_text ...`, `jump ...`, `credits ...`, `x = ...`)
         if (MuteLexer.IsControlOrExpressionLine(line))
         {
-            BuildExpressionOrControlCompletions(parsed, line, col, isManualTrigger, scriptIndex, results);
+            BuildExpressionOrControlCompletions(parsed, line, col, project, isManualTrigger, scriptIndex, results);
             return results;
         }
 
@@ -222,6 +227,7 @@ public static class MuteCompletionProvider
                         ("storyline", "storyline \"", "storyline \"name\" { ... }"),
                         ("jump", "jump \"", "jump \"storyline_name\""),
                         ("return", "return", "Exit current storyline early"),
+                        ("credits", "credits \"", "Roll scrolling .mcredits sequence"),
                         ("input_text", "input_text ", "input_text variable_name"),
                         ("input_choice", "input_choice ", "input_choice var [ \"key\": \"Label\" ]"),
                         ("if", "if ", "if condition {"),
@@ -260,21 +266,49 @@ public static class MuteCompletionProvider
         int col,
         bool isManualTrigger,
         MuteProjectScriptIndex? scriptIndex,
+        List<MuteCompletionItem> results) =>
+        TryBuildKeywordQuoteCompletions(
+            line,
+            col,
+            "jump",
+            (startCol, replaceLen) => BuildStorylineCompletionItems(parsed, scriptIndex, startCol, replaceLen, includeLeadingQuote: false, appendClosingQuote: true),
+            results);
+
+    private static bool TryBuildCreditsQuoteCompletions(
+        string line,
+        int col,
+        MuteProject? project,
+        List<MuteCompletionItem> results) =>
+        TryBuildKeywordQuoteCompletions(
+            line,
+            col,
+            "credits",
+            (startCol, replaceLen) => BuildCreditsCompletionItems(project, startCol, replaceLen, includeLeadingQuote: false, appendClosingQuote: true),
+            results);
+
+    private static bool TryBuildKeywordQuoteCompletions(
+        string line,
+        int col,
+        string keyword,
+        Func<int, int, List<MuteCompletionItem>> buildCandidates,
         List<MuteCompletionItem> results)
     {
         string trimmedLeft = line[..col].TrimStart();
         int wsSkipped = line[..col].Length - trimmedLeft.Length;
-        if (!trimmedLeft.StartsWith("jump", StringComparison.Ordinal))
+        if (!trimmedLeft.StartsWith(keyword, StringComparison.Ordinal))
             return false;
 
-        int afterJump = wsSkipped + 4;
-        while (afterJump < col && char.IsWhiteSpace(line[afterJump]))
-            afterJump++;
-
-        if (afterJump >= col || line[afterJump] != '"')
+        int afterKeyword = wsSkipped + keyword.Length;
+        if (afterKeyword < col && IsIdentifierChar(line[afterKeyword]))
             return false;
 
-        int quoteContentStart = afterJump + 1;
+        while (afterKeyword < col && char.IsWhiteSpace(line[afterKeyword]))
+            afterKeyword++;
+
+        if (afterKeyword >= col || line[afterKeyword] != '"')
+            return false;
+
+        int quoteContentStart = afterKeyword + 1;
         for (int i = quoteContentStart; i < col; i++)
         {
             if (line[i] == '"')
@@ -293,12 +327,42 @@ public static class MuteCompletionProvider
 
         string prefix = line[quoteContentStart..col];
         int replaceLen = replaceEnd - quoteContentStart;
-        var candidates = BuildStorylineCompletionItems(parsed, scriptIndex, quoteContentStart, replaceLen, includeLeadingQuote: false, appendClosingQuote: true);
+        var candidates = buildCandidates(quoteContentStart, replaceLen);
         if (!hasClosingQuote || candidates.Count > 0)
         {
             FilterAndAddCandidates(candidates, prefix, isManualTrigger: true, results);
         }
         return true;
+    }
+
+    private static List<MuteCompletionItem> BuildCreditsCompletionItems(
+        MuteProject? project,
+        int replaceStartCol,
+        int replaceLen,
+        bool includeLeadingQuote,
+        bool appendClosingQuote)
+    {
+        var list = new List<MuteCompletionItem>();
+        if (project == null)
+            return list;
+
+        foreach (string key in project.CreditsKeys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase))
+        {
+            string ins = (includeLeadingQuote ? "\"" : "") + key + (appendClosingQuote ? "\"" : "");
+            string detail = project.ResolvedAssetPaths.TryGetValue($"credits.{key}", out var path)
+                ? Path.GetFileName(path)
+                : $"{key}.mcredits";
+            list.Add(new MuteCompletionItem(
+                key,
+                ins,
+                MuteCompletionKind.Credits,
+                "[cred]",
+                detail,
+                replaceStartCol,
+                replaceLen));
+        }
+
+        return list;
     }
 
     private static List<MuteCompletionItem> BuildStorylineCompletionItems(
@@ -352,6 +416,7 @@ public static class MuteCompletionProvider
         MuteParsedScript parsed,
         string line,
         int col,
+        MuteProject? project,
         bool isManualTrigger,
         MuteProjectScriptIndex? scriptIndex,
         List<MuteCompletionItem> results)
@@ -373,6 +438,15 @@ public static class MuteCompletionProvider
         {
             var storyItems = BuildStorylineCompletionItems(parsed, scriptIndex, wordStart, wordEnd - wordStart, includeLeadingQuote: true, appendClosingQuote: true);
             FilterAndAddCandidates(storyItems, prefix, isManualTrigger: true, results);
+            return;
+        }
+
+        // Right after `credits ` (before typing opening quote) -> suggest `"<creditsKey>"`
+        if (beforeWord.EndsWith("credits", StringComparison.Ordinal) &&
+            (beforeWord.Length == 7 || !IsIdentifierChar(beforeWord[^8])))
+        {
+            var creditItems = BuildCreditsCompletionItems(project, wordStart, wordEnd - wordStart, includeLeadingQuote: true, appendClosingQuote: true);
+            FilterAndAddCandidates(creditItems, prefix, isManualTrigger: true, results);
             return;
         }
 

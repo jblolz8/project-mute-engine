@@ -78,6 +78,7 @@ public static class MuteStudioTheme
         MuteCompletionKind.Background => PackCol(229, 192, 123, 255),
         MuteCompletionKind.Bgm or MuteCompletionKind.Sfx => PackCol(198, 120, 221, 255),
         MuteCompletionKind.Transition or MuteCompletionKind.PauseDuration => PackCol(86, 182, 194, 255),
+        MuteCompletionKind.Credits => PackCol(229, 192, 123, 255),
         _ => PackCol(175, 180, 190, 255)
     };
 
@@ -90,7 +91,7 @@ public static class MuteStudioTheme
         {
             MuteTokenKind.Comment => PackCol(110, 155, 100, 255),
             MuteTokenKind.KeywordChar or MuteTokenKind.KeywordGlobal
-                or MuteTokenKind.KeywordStoryline or MuteTokenKind.KeywordJump or MuteTokenKind.KeywordReturn
+                or MuteTokenKind.KeywordStoryline or MuteTokenKind.KeywordJump or MuteTokenKind.KeywordReturn or MuteTokenKind.KeywordCredits
                 or MuteTokenKind.KeywordInputText or MuteTokenKind.KeywordInputChoice
                 or MuteTokenKind.KeywordIf or MuteTokenKind.KeywordElse
                 or MuteTokenKind.KeywordSwitch or MuteTokenKind.KeywordCase or MuteTokenKind.KeywordDefault

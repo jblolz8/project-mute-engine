@@ -3,6 +3,7 @@ namespace MuteEngine.Core.Project;
 public static class MuteAssetTypes
 {
     public const string ScriptExtension = ".mscript";
+    public const string CreditsExtension = ".mcredits";
     public const string ArtExtension = ".mart";
 
     private static readonly HashSet<string> ImageExtensions = new(StringComparer.OrdinalIgnoreCase)
@@ -22,6 +23,9 @@ public static class MuteAssetTypes
 
     public static bool IsScriptFile(string pathOrFileName) =>
         string.Equals(Path.GetExtension(pathOrFileName), ScriptExtension, StringComparison.OrdinalIgnoreCase);
+
+    public static bool IsCreditsFile(string pathOrFileName) =>
+        string.Equals(Path.GetExtension(pathOrFileName), CreditsExtension, StringComparison.OrdinalIgnoreCase);
 
     public static bool IsArtFile(string pathOrFileName) =>
         string.Equals(Path.GetExtension(pathOrFileName), ArtExtension, StringComparison.OrdinalIgnoreCase);

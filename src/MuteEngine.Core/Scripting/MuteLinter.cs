@@ -383,6 +383,21 @@ public static class MuteLinter
                 case MuteContinueStatement:
                     break;
 
+                case MuteCreditsStatement creditsStmt:
+                {
+                    if (project != null && !project.CreditsKeys.Contains(creditsStmt.TargetCredits))
+                    {
+                        parsed.Diagnostics.Add(new MuteDiagnostic(
+                            MuteDiagnosticSeverity.Warning,
+                            parsed.FilePath,
+                            creditsStmt.Line,
+                            creditsStmt.TargetCol,
+                            "MUTE093",
+                            $"Credits file '{creditsStmt.TargetCredits}.mcredits' not found in scripts/ (create scripts/{creditsStmt.TargetCredits}.mcredits)."));
+                    }
+                    break;
+                }
+
                 case MuteWhileStatement whileStmt:
                 {
                     var condType = ValidateExpression(

@@ -1553,9 +1553,9 @@ public sealed class ProjectDirectoryPanel
                 }
                 ImGui.Separator();
             }
-            else if (MuteAssetTypes.IsScriptFile(primaryEntry.FileName))
+            else if (MuteAssetTypes.IsScriptFile(primaryEntry.FileName) || MuteAssetTypes.IsCreditsFile(primaryEntry.FileName))
             {
-                if (ImGui.MenuItem("Open Script"u8))
+                if (ImGui.MenuItem(MuteAssetTypes.IsCreditsFile(primaryEntry.FileName) ? "Open Credits"u8 : "Open Script"u8))
                 {
                     onOpenScript(primaryEntry.FullPath);
                     projectDirectoryHasFocus = false;
@@ -2366,7 +2366,7 @@ public sealed class ProjectDirectoryPanel
     {
         if (entry.IsDirectory)
             return "icon_folder.webp";
-        if (MuteAssetTypes.IsScriptFile(entry.FileName))
+        if (MuteAssetTypes.IsScriptFile(entry.FileName) || MuteAssetTypes.IsCreditsFile(entry.FileName))
             return "icon_script.webp";
         if (MuteAssetTypes.IsArtFile(entry.FileName))
             return "tab_art_studio.webp";

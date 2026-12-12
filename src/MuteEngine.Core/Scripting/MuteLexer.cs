@@ -117,6 +117,7 @@ public static class MuteLexer
         if (firstWord.SequenceEqual("storyline") ||
             firstWord.SequenceEqual("jump") ||
             firstWord.SequenceEqual("return") ||
+            firstWord.SequenceEqual("credits") ||
             firstWord.SequenceEqual("if") ||
             firstWord.SequenceEqual("else") ||
             firstWord.SequenceEqual("elif") ||
@@ -407,6 +408,7 @@ public static class MuteLexer
                     "storyline" => MuteTokenKind.KeywordStoryline,
                     "jump" => MuteTokenKind.KeywordJump,
                     "return" => MuteTokenKind.KeywordReturn,
+                    "credits" => MuteTokenKind.KeywordCredits,
                     "input" => MuteTokenKind.KeywordInput,
                     "input_text" => MuteTokenKind.KeywordInputText,
                     "input_choice" => MuteTokenKind.KeywordInputChoice,

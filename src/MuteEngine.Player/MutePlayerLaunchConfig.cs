@@ -1,20 +1,11 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using MuteEngine.Core.Packaging;
 using MuteEngine.Core.Persistence;
 using MuteEngine.Core.Project;
 using MuteEngine.Core.Scripting;
 
 namespace MuteEngine.Player;
-
-public sealed class MuteReleaseManifest
-{
-    public string? Title { get; set; }
-    public string? ArchivePath { get; set; }
-    public string? Passphrase { get; set; }
-    public string? GameId { get; set; }
-    public bool? PortableSaves { get; set; }
-    public bool? Fullscreen { get; set; }
-}
 
 /// <summary>
 /// Parses Standalone Player CLI arguments and optional <c>release.mute.json</c> launch manifests,
@@ -22,8 +13,8 @@ public sealed class MuteReleaseManifest
 /// </summary>
 public sealed class MutePlayerLaunchConfig
 {
-    public const string ManifestFileName = "release.mute.json";
-    public const string DefaultArchiveFileName = "game.mpak";
+    public const string ManifestFileName = MuteReleaseExporter.DefaultManifestFileName;
+    public const string DefaultArchiveFileName = MuteReleaseExporter.DefaultArchiveFileName;
     public const string DefaultPassphrase = "mute-engine-inhouse-key-2026";
     public const string PortableMarkerFileName = "portable.txt";
 
@@ -368,7 +359,7 @@ public sealed class MutePlayerLaunchConfig
 
         targetPath = resolvedArchive;
         isArchive = !Directory.Exists(resolvedArchive);
-        if (!string.IsNullOrEmpty(manifest.Passphrase))
+        if (manifest.Passphrase != null)
             passphrase = manifest.Passphrase;
         manifestTitle = manifest.Title;
         gameIdOverride = manifest.GameId;

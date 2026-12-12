@@ -421,7 +421,7 @@ public static class MuteArchivePacker
     internal static readonly byte[] MagicV1 = "MPAK100\0"u8.ToArray();
     internal static readonly byte[] MagicV2 = "MPAK200\0"u8.ToArray();
 
-    public static int PackProject(MuteProject project, string outputMpakPath)
+    public static int PackProject(MuteProject project, string outputMpakPath, string? excludeDirectory = null)
     {
         ArgumentNullException.ThrowIfNull(project);
         if (project.IsArchiveBacked)
@@ -429,11 +429,21 @@ public static class MuteArchivePacker
 
         project.RefreshAssetRegistry();
         string fullOutputPath = Path.GetFullPath(outputMpakPath);
+        string? excludedPrefix = null;
+        if (!string.IsNullOrWhiteSpace(excludeDirectory))
+        {
+            excludedPrefix = Path.TrimEndingDirectorySeparator(Path.GetFullPath(excludeDirectory)) + Path.DirectorySeparatorChar;
+        }
+        StringComparison pathCmp = OperatingSystem.IsWindows()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+
         var filesToPack = project.Entries
             .Where(e => !e.IsDirectory &&
                         !e.IsIgnored &&
                         !string.Equals(e.RelativePath, MuteProject.MuteIgnoreFileName, StringComparison.OrdinalIgnoreCase) &&
-                        !string.Equals(Path.GetFullPath(e.FullPath), fullOutputPath, StringComparison.OrdinalIgnoreCase))
+                        !string.Equals(Path.GetFullPath(e.FullPath), fullOutputPath, StringComparison.OrdinalIgnoreCase) &&
+                        (excludedPrefix == null || !Path.GetFullPath(e.FullPath).StartsWith(excludedPrefix, pathCmp)))
             .ToList();
 
         Directory.CreateDirectory(Path.GetDirectoryName(fullOutputPath)!);

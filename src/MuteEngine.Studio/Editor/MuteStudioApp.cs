@@ -5,8 +5,10 @@ using Brutal.ImGuiApi;
 using Brutal.NativeFileDialogApi;
 using Brutal.Numerics;
 using Brutal.Strings;
+using MuteEngine.Core.Packaging;
 using MuteEngine.Core.Project;
 using MuteEngine.Core.Scripting;
+using MuteEngine.Runtime.Stage;
 using MuteEngine.Studio.Assets;
 using MuteEngine.Runtime.Audio;
 using MuteEngine.Studio.Editor.Modals;
@@ -35,6 +37,7 @@ public unsafe sealed class MuteStudioApp : IDisposable
     private readonly ArtStudioPanel _artStudioPanel = new();
     private readonly StudioGuidePanel _guidePanel = new();
     private readonly MuteLivePlayer _livePlayer = new();
+    private readonly MuteCreditsOverlay _creditsOverlay = new();
     private readonly StudioModals _modals = new();
     private readonly MuteTabletInputService _tabletInput;
     private readonly List<PendingEditorInput> _pendingInputs = new();
@@ -143,6 +146,8 @@ public unsafe sealed class MuteStudioApp : IDisposable
     }
 
     public bool ForceSkipHeldForTesting { get; set; }
+    public string? PlayerTemplateDirectoryOverride { get; set; }
+    public Func<MutePackedBuildLaunchRequest, bool>? PackedBuildProcessLauncher { get; set; }
 
     public MuteProject Project => _project;
     public MuteProjectScriptIndex? ScriptIndex => _scriptIndex;
@@ -162,6 +167,7 @@ public unsafe sealed class MuteStudioApp : IDisposable
     public StudioModals Modals => _modals;
     public MuteTabletInputService TabletInput => _tabletInput;
     public MuteLivePlayer LivePlayer => _livePlayer;
+    public MuteCreditsOverlay CreditsOverlay => _creditsOverlay;
     public MuteWorkspaceTab ActiveWorkspaceTab => _activeWorkspaceTab;
     public bool IsPlayLive => _isPlayLive;
     public bool IsFullscreen => _isFullscreen;
@@ -320,7 +326,18 @@ public unsafe sealed class MuteStudioApp : IDisposable
             }
             else
             {
-                _livePlayer.Update(dt, isSkipping: IsSkipKeyHeld());
+                if (_creditsOverlay.IsActive)
+                {
+                    if (_creditsOverlay.Update(dt, fastForward: IsCreditsFastForwardHeld()))
+                    {
+                        CompletePlayLiveCredits();
+                    }
+                }
+                else
+                {
+                    _livePlayer.Update(dt, isSkipping: IsSkipKeyHeld());
+                    TryStartPlayLiveCreditsIfPending();
+                }
                 SyncEditorCursorToLiveLine();
                 SyncLivePlayerAudio();
             }
@@ -354,7 +371,8 @@ public unsafe sealed class MuteStudioApp : IDisposable
             }
             else
             {
-                var firstScript = _project.Entries.FirstOrDefault(e => !e.IsDirectory && !e.IsIgnored && e.Category == "scripts");
+                var firstScript = _project.Entries.FirstOrDefault(
+                    e => !e.IsDirectory && !e.IsIgnored && e.Category == "scripts" && MuteAssetTypes.IsScriptFile(e.FileName));
                 if (firstScript != null)
                 {
                     OpenOrFocusScriptTab(firstScript.FullPath);
@@ -387,6 +405,8 @@ public unsafe sealed class MuteStudioApp : IDisposable
             restartFromBeginning,
             _scriptIndex,
             entryStoryline);
+        _creditsOverlay.Stop();
+        TryStartPlayLiveCreditsIfPending();
         SyncEditorCursorToLiveLine();
         SyncLivePlayerAudio();
 
@@ -404,6 +424,7 @@ public unsafe sealed class MuteStudioApp : IDisposable
             return;
 
         _isPlayLive = false;
+        _creditsOverlay.Stop();
         _livePlayer.Stop();
         _editorHasFocus = true;
         _projectDirectoryHasFocus = false;
@@ -548,10 +569,20 @@ public unsafe sealed class MuteStudioApp : IDisposable
             return;
         }
 
+        if (_isPlayLive && _creditsOverlay.IsActive)
+        {
+            _creditsOverlay.Skip();
+            CompletePlayLiveCredits();
+            SyncEditorCursorToLiveLine();
+            SyncLivePlayerAudio();
+            return;
+        }
+
         if (_isPlayLive && _livePlayer.IsWaitingForInteractivePrompt)
             return;
 
         _livePlayer.AdvanceOrSkip();
+        TryStartPlayLiveCreditsIfPending();
         SyncEditorCursorToLiveLine();
         SyncLivePlayerAudio();
     }
@@ -563,6 +594,7 @@ public unsafe sealed class MuteStudioApp : IDisposable
 
         if (_livePlayer.TryRollback())
         {
+            _creditsOverlay.Stop();
             SyncEditorCursorToLiveLine();
             SyncLivePlayerAudio();
             return true;
@@ -578,6 +610,8 @@ public unsafe sealed class MuteStudioApp : IDisposable
 
         if (_livePlayer.TryRollForward())
         {
+            _creditsOverlay.Stop();
+            TryStartPlayLiveCreditsIfPending();
             SyncEditorCursorToLiveLine();
             SyncLivePlayerAudio();
             return true;
@@ -595,6 +629,7 @@ public unsafe sealed class MuteStudioApp : IDisposable
         if (ok)
         {
             _stagePreviewPanel.LiveInputText = string.Empty;
+            TryStartPlayLiveCreditsIfPending();
             SyncEditorCursorToLiveLine();
             SyncLivePlayerAudio();
         }
@@ -610,12 +645,170 @@ public unsafe sealed class MuteStudioApp : IDisposable
         bool ok = _livePlayer.SubmitChoiceInput(choiceIndex);
         if (ok)
         {
+            TryStartPlayLiveCreditsIfPending();
             SyncEditorCursorToLiveLine();
             SyncLivePlayerAudio();
         }
 
         return ok;
     }
+
+    public string? ResolvePlayerTemplateDirectory(string? explicitOverride = null)
+    {
+        if (!string.IsNullOrWhiteSpace(explicitOverride))
+            return explicitOverride.Trim();
+        if (!string.IsNullOrWhiteSpace(PlayerTemplateDirectoryOverride))
+            return PlayerTemplateDirectoryOverride.Trim();
+        return MuteReleaseExporter.TryFindDefaultPlayerTemplateDirectory(AppContext.BaseDirectory);
+    }
+
+    public MuteReleaseExportResult ExportReleaseBundle(
+        string outputDirectory,
+        string? playerTemplateDirectory = null,
+        bool portableSaves = false,
+        bool startFullscreen = false)
+    {
+        SaveActiveProject();
+        string resolvedTemplate = ResolvePlayerTemplateDirectory(playerTemplateDirectory) ?? string.Empty;
+        var result = MuteReleaseExporter.ExportReleaseBundle(_project, new MuteReleaseExportOptions
+        {
+            OutputDirectory = outputDirectory,
+            PlayerTemplateDirectory = resolvedTemplate,
+            PortableSaves = portableSaves,
+            StartFullscreen = startFullscreen
+        });
+
+        _statusMessage = result.Succeeded
+            ? $"Exported Release Bundle ({result.PackedAssetCount} assets) to: {result.OutputDirectory}"
+            : (result.ErrorMessage ?? "Release Bundle export failed.");
+        return result;
+    }
+
+    public MuteReleaseExportResult PackObfuscatedArchive()
+    {
+        SaveActiveProject();
+        string buildDir = Path.Combine(_project.RootDirectory, "build");
+        string safeBase = MuteReleaseExporter.SanitizeExecutableBaseName(_project.Settings.Title);
+        string mpakOut = Path.Combine(buildDir, $"{safeBase}.mpak");
+
+        try
+        {
+            int count = MuteArchivePacker.PackProject(_project, mpakOut, excludeDirectory: buildDir);
+            _statusMessage = $"Packed {count} files into obfuscated archive: {mpakOut}";
+            return new MuteReleaseExportResult(
+                Succeeded: true,
+                OutputDirectory: buildDir,
+                ArchivePath: mpakOut,
+                ManifestPath: string.Empty,
+                ExecutablePath: string.Empty,
+                PackedAssetCount: count,
+                CopiedRuntimeFileCount: 0,
+                ErrorMessage: null);
+        }
+        catch (Exception ex)
+        {
+            string err = $"Failed to pack .mpak archive: {ex.Message}";
+            _statusMessage = err;
+            return new MuteReleaseExportResult(
+                Succeeded: false,
+                OutputDirectory: buildDir,
+                ArchivePath: mpakOut,
+                ManifestPath: string.Empty,
+                ExecutablePath: string.Empty,
+                PackedAssetCount: 0,
+                CopiedRuntimeFileCount: 0,
+                ErrorMessage: err);
+        }
+    }
+
+    public MuteReleaseExportResult TestPackedBuild(string? playerTemplateDirectory = null)
+    {
+        SaveActiveProject();
+        string resolvedTemplate = ResolvePlayerTemplateDirectory(playerTemplateDirectory) ?? string.Empty;
+        string testDir = MuteReleaseExporter.GetTestPackedBuildDirectory(_project);
+
+        var result = MuteReleaseExporter.ExportReleaseBundle(_project, new MuteReleaseExportOptions
+        {
+            OutputDirectory = testDir,
+            PlayerTemplateDirectory = resolvedTemplate,
+            PortableSaves = true,
+            StartFullscreen = false,
+            CleanOutputDirectory = true
+        });
+
+        if (!result.Succeeded)
+        {
+            _statusMessage = result.ErrorMessage ?? "Test Packed Build failed.";
+            return result;
+        }
+
+        var launchRequest = MuteReleaseExporter.CreateLaunchRequest(result);
+        bool launched = false;
+        try
+        {
+            if (PackedBuildProcessLauncher != null)
+            {
+                launched = PackedBuildProcessLauncher(launchRequest);
+            }
+            else
+            {
+                var psi = new ProcessStartInfo
+                {
+                    FileName = launchRequest.ExecutablePath,
+                    Arguments = launchRequest.Arguments,
+                    WorkingDirectory = launchRequest.WorkingDirectory,
+                    UseShellExecute = false
+                };
+                launched = Process.Start(psi) != null;
+            }
+        }
+        catch (Exception ex)
+        {
+            _statusMessage = $"Packed build exported to '{result.OutputDirectory}', but failed to launch player: {ex.Message}";
+            return result with { Succeeded = false, ErrorMessage = _statusMessage };
+        }
+
+        _statusMessage = launched
+            ? $"Launched Test Packed Build: {Path.GetFileName(result.ExecutablePath)} ({result.PackedAssetCount} assets)"
+            : $"Test Packed Build staged at '{result.OutputDirectory}', but player launcher returned false.";
+        return result;
+    }
+
+    private void TryStartPlayLiveCreditsIfPending()
+    {
+        int safety = 0;
+        while (_isPlayLive && _livePlayer.WaitingForCredits && !_creditsOverlay.IsActive && safety++ < 64)
+        {
+            string key = _livePlayer.PendingCreditsKey ?? "credits";
+            var openLines = new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase);
+            foreach (var t in _tabs)
+                openLines[Path.GetFullPath(t.FullPath)] = t.Lines;
+
+            if (MuteCreditsParser.TryLoadFromProject(_project, key, out var doc, openLines))
+            {
+                _creditsOverlay.Start(doc, key);
+                _statusMessage = $"Rolling credits '{key}.mcredits' — Hold Space/Down for 3x, Click or Esc to skip.";
+                return;
+            }
+
+            _statusMessage = $"Credits file '{key}.mcredits' not found in scripts/; continuing playback.";
+            _livePlayer.CompleteCredits();
+        }
+    }
+
+    private void CompletePlayLiveCredits()
+    {
+        _creditsOverlay.Stop();
+        _livePlayer.CompleteCredits();
+        TryStartPlayLiveCreditsIfPending();
+        if (!_creditsOverlay.IsActive && _livePlayer.IsFinished)
+        {
+            _statusMessage = "Play Live reached end of credits. Click stage to restart or press Esc for Code Inspect.";
+        }
+    }
+
+    private bool IsCreditsFastForwardHeld() =>
+        ForceSkipHeldForTesting || MuteCreditsOverlay.IsFastForwardInputHeld(_window);
 
     private void SyncEditorCursorToLiveLine()
     {
@@ -686,6 +879,12 @@ public unsafe sealed class MuteStudioApp : IDisposable
     {
         if (!_isPlayLive)
             return;
+
+        if (_creditsOverlay.IsActive)
+        {
+            _creditsOverlay.SyncAudio(_audio, _project);
+            return;
+        }
 
         string? pendingSfx = _livePlayer.ConsumePendingSfx();
         string? resolvedSfx = (!string.IsNullOrEmpty(pendingSfx) &&
@@ -1145,7 +1344,8 @@ public unsafe sealed class MuteStudioApp : IDisposable
         }
         else
         {
-            var firstScript = _project.Entries.FirstOrDefault(e => !e.IsDirectory && !e.IsIgnored && e.Category == "scripts");
+            var firstScript = _project.Entries.FirstOrDefault(
+                e => !e.IsDirectory && !e.IsIgnored && e.Category == "scripts" && MuteAssetTypes.IsScriptFile(e.FileName));
             if (firstScript != null)
                 OpenOrFocusScriptTab(firstScript.FullPath);
         }
@@ -1671,6 +1871,7 @@ public unsafe sealed class MuteStudioApp : IDisposable
         {
             MuteDocumentKind.ProjectJson => MuteConfigValidator.ParseAndValidateProjectJson(tab.Lines, tab.FullPath, _project, _scriptIndex),
             MuteDocumentKind.MuteIgnore => MuteConfigValidator.ParseAndValidateMuteIgnore(tab.Lines, tab.FullPath, _project),
+            MuteDocumentKind.MuteCredits => MuteCreditsParser.ParseAsEditorScript(tab.Lines, tab.FullPath, _project),
             _ => _scriptIndex != null
                 ? _scriptIndex.ParseAndLintScript(tab.Lines, tab.FullPath)
                 : MuteParserAndLinter.ParseAndLint(tab.Lines, tab.FullPath, _project)
@@ -1890,7 +2091,8 @@ public unsafe sealed class MuteStudioApp : IDisposable
                 raw => SubmitLiveTextInput(raw),
                 idx => SubmitLiveChoiceInput(idx),
                 () => HandlePlayLiveRollback(),
-                () => HandlePlayLiveRollForward());
+                () => HandlePlayLiveRollForward(),
+                _creditsOverlay);
             return;
         }
 
@@ -1914,7 +2116,9 @@ public unsafe sealed class MuteStudioApp : IDisposable
             _guidePanel.IsOpen,
             () => _guidePanel.Toggle(),
             _activeWorkspaceTab,
-            SwitchWorkspaceTab);
+            SwitchWorkspaceTab,
+            () => ResolvePlayerTemplateDirectory(),
+            () => _ = TestPackedBuild());
 
         MuteStageState displayedStage = _isPlayLive ? _livePlayer.CurrentStage : _stageState;
 
@@ -1949,7 +2153,8 @@ public unsafe sealed class MuteStudioApp : IDisposable
                 raw => SubmitLiveTextInput(raw),
                 idx => SubmitLiveChoiceInput(idx),
                 () => HandlePlayLiveRollback(),
-                () => HandlePlayLiveRollForward());
+                () => HandlePlayLiveRollForward(),
+                _creditsOverlay);
         }
         else if (_activeWorkspaceTab == MuteWorkspaceTab.ArtStudio)
         {
@@ -2095,7 +2300,8 @@ public unsafe sealed class MuteStudioApp : IDisposable
                 raw => SubmitLiveTextInput(raw),
                 idx => SubmitLiveChoiceInput(idx),
                 () => HandlePlayLiveRollback(),
-                () => HandlePlayLiveRollForward());
+                () => HandlePlayLiveRollForward(),
+                _creditsOverlay);
 
             // 5. Left Panel, Middle Side: Project Directory
             _projectDirectoryPanel.Draw(
@@ -2196,7 +2402,10 @@ public unsafe sealed class MuteStudioApp : IDisposable
             _hasPendingDirtyConfirmation,
             _pendingDirtyPrompt,
             ResolvePendingDirtyConfirmation,
-            onRestoreDefaultBrushPresets: () => _artStudioPanel.RestoreDefaultBrushPresets(_renderer, _settings, msg => _statusMessage = msg));
+            onRestoreDefaultBrushPresets: () => _artStudioPanel.RestoreDefaultBrushPresets(_renderer, _settings, msg => _statusMessage = msg),
+            onExportReleaseBundle: (outDir, tplDir, portable, fullscreen) => ExportReleaseBundle(outDir, tplDir, portable, fullscreen),
+            onTestPackedBuild: tplDir => TestPackedBuild(tplDir),
+            onPackMpakOnly: PackObfuscatedArchive);
     }
 
     private void HandleResizableSplitters(
@@ -2652,6 +2861,15 @@ public unsafe sealed class MuteStudioApp : IDisposable
                     continue;
                 }
 
+                if (ev.Key == GlfwKey.Escape && _isPlayLive && _creditsOverlay.IsActive && !anyPopupOpen)
+                {
+                    _creditsOverlay.Skip();
+                    CompletePlayLiveCredits();
+                    SyncEditorCursorToLiveLine();
+                    SyncLivePlayerAudio();
+                    continue;
+                }
+
                 if (ev.Key == GlfwKey.Escape && _isPlayLive && _stagePreviewPanel.IsBacklogOpen && !anyPopupOpen)
                 {
                     _stagePreviewPanel.IsBacklogOpen = false;
@@ -2721,7 +2939,7 @@ public unsafe sealed class MuteStudioApp : IDisposable
                     continue;
                 }
 
-                if (_isPlayLive && !_editorHasFocus && !anyPopupOpen && !imguiWantsText &&
+                if (_isPlayLive && !_creditsOverlay.IsActive && !_editorHasFocus && !anyPopupOpen && !imguiWantsText &&
                     !ev.IsRepeat && !ctrl && ev.Key == GlfwKey.H)
                 {
                     _stagePreviewPanel.IsBacklogOpen = !_stagePreviewPanel.IsBacklogOpen;
@@ -2819,7 +3037,7 @@ public unsafe sealed class MuteStudioApp : IDisposable
                         continue;
                     }
 
-                    if (!ev.IsRepeat && (ev.Key == GlfwKey.Space || ev.Key == GlfwKey.Enter || ev.Key == GlfwKey.KpEnter))
+                    if (!_creditsOverlay.IsActive && !ev.IsRepeat && (ev.Key == GlfwKey.Space || ev.Key == GlfwKey.Enter || ev.Key == GlfwKey.KpEnter))
                     {
                         HandleStageCanvasClick();
                     }

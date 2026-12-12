@@ -426,18 +426,24 @@ public static class MuteProjectFileOperations
         }
 
         string parentFull = ResolveSafeFullPath(project, candidateDirRel);
+        string rawDesired = string.IsNullOrWhiteSpace(desiredScriptName) ? "new_script.mscript" : desiredScriptName;
+        bool isCreditsRequested = MuteAssetTypes.IsCreditsFile(rawDesired.Trim());
+        string targetExt = isCreditsRequested ? MuteAssetTypes.CreditsExtension : MuteAssetTypes.ScriptExtension;
+
         string cleanFileName = SanitizeSnakeCaseName(
-            string.IsNullOrWhiteSpace(desiredScriptName) ? "new_script.mscript" : desiredScriptName,
+            rawDesired,
             isDirectory: false,
-            preserveExtensionIfMissing: MuteAssetTypes.ScriptExtension);
+            preserveExtensionIfMissing: targetExt);
 
         if (string.IsNullOrEmpty(cleanFileName))
-            cleanFileName = "new_script" + MuteAssetTypes.ScriptExtension;
-        if (!cleanFileName.EndsWith(MuteAssetTypes.ScriptExtension, StringComparison.OrdinalIgnoreCase))
-            cleanFileName = Path.ChangeExtension(cleanFileName, MuteAssetTypes.ScriptExtension);
+            cleanFileName = (isCreditsRequested ? "credits" : "new_script") + targetExt;
+        if (!cleanFileName.EndsWith(targetExt, StringComparison.OrdinalIgnoreCase))
+            cleanFileName = Path.ChangeExtension(cleanFileName, targetExt);
 
         var (uniqueFileName, createdFull) = GenerateUniqueChildPath(parentFull, cleanFileName, isDirectory: false);
-        string initialText = $"// {uniqueFileName}\n\nchar mina = \"Mina\"\n\nmina \"Hello.\"\n";
+        string initialText = isCreditsRequested
+            ? $"// {uniqueFileName}\n*speed.60*\n\n# CREDITS\n\nDirector: {project.Settings.Author}\n\nThank you for playing!\n"
+            : $"// {uniqueFileName}\n\nchar mina = \"Mina\"\n\nmina \"Hello.\"\n";
         File.WriteAllText(createdFull, initialText);
         project.RefreshAssetRegistry();
 

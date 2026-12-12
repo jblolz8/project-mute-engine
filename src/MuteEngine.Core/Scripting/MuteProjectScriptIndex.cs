@@ -43,6 +43,8 @@ public sealed class MuteProjectScriptIndex
     private readonly Dictionary<string, CachedDiskScript> _diskScriptCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, CachedDiskText> _diskTextCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<string> _scriptPaths = new();
+    private readonly int _assetRegistryVersion;
+    private readonly HashSet<string> _creditsKeysSnapshot;
 
     public Dictionary<string, (MuteCharDeclaration Declaration, string FilePath)> GlobalCharacters { get; } =
         new(StringComparer.Ordinal);
@@ -60,6 +62,8 @@ public sealed class MuteProjectScriptIndex
     private MuteProjectScriptIndex(MuteProject project)
     {
         _project = project;
+        _assetRegistryVersion = project.AssetRegistryVersion;
+        _creditsKeysSnapshot = new HashSet<string>(project.CreditsKeys, StringComparer.Ordinal);
     }
 
     public static MuteProjectScriptIndex Build(
@@ -345,7 +349,9 @@ public sealed class MuteProjectScriptIndex
 
     private bool HasSameGlobalSurface(MuteProjectScriptIndex other)
     {
-        if (GlobalCharacters.Count != other.GlobalCharacters.Count ||
+        if (_assetRegistryVersion != other._assetRegistryVersion ||
+            !_creditsKeysSnapshot.SetEquals(other._creditsKeysSnapshot) ||
+            GlobalCharacters.Count != other.GlobalCharacters.Count ||
             GlobalVariables.Count != other.GlobalVariables.Count ||
             Storylines.Count != other.Storylines.Count)
         {
@@ -600,6 +606,18 @@ public sealed class MuteProjectScriptIndex
             {
                 all.Add(cached.Parsed.Diagnostics[i]);
             }
+        }
+
+        // 3b. All non-ignored .mcredits files
+        foreach (var entry in _project.Entries)
+        {
+            if (entry.IsDirectory || entry.IsIgnored || !MuteAssetTypes.IsCreditsFile(entry.FileName))
+                continue;
+
+            string credFull = NormalizePathKey(entry.FullPath);
+            var credLines = GetLinesForPath(credFull);
+            var credDoc = MuteCreditsParser.Parse(credLines, credFull, _project);
+            all.AddRange(credDoc.Diagnostics);
         }
 
         // 4. Project asset filenames once
