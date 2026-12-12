@@ -494,6 +494,50 @@ public sealed class MuteProjectScriptIndex
         return targetScript.StorylineEntryPcs.TryGetValue(storylineName, out entryPc);
     }
 
+    public string GetRelativeScriptPath(string? filePath)
+    {
+        if (string.IsNullOrWhiteSpace(filePath))
+            return string.Empty;
+
+        string normalized = NormalizePathKey(filePath);
+        string rootFull = _project.UsesDiskDirectoryScanning
+            ? Path.TrimEndingDirectorySeparator(Path.GetFullPath(_project.RootDirectory))
+            : _project.RootDirectory;
+        return GetRelativePathForKey(rootFull, normalized);
+    }
+
+    public bool TryResolveScriptByRelativePath(string? relativePath, out MuteParsedScript script)
+    {
+        script = null!;
+        if (string.IsNullOrWhiteSpace(relativePath))
+            return false;
+
+        string targetRel = MuteProjectFileOperations.NormalizeCanonicalRelativePath(relativePath);
+        if (string.IsNullOrEmpty(targetRel))
+            return false;
+
+        StringComparison cmp = OperatingSystem.IsWindows()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+
+        string rootFull = _project.UsesDiskDirectoryScanning
+            ? Path.TrimEndingDirectorySeparator(Path.GetFullPath(_project.RootDirectory))
+            : _project.RootDirectory;
+
+        for (int i = 0; i < _scriptPaths.Count; i++)
+        {
+            string fullPath = _scriptPaths[i];
+            string rel = GetRelativePathForKey(rootFull, fullPath);
+            if (string.Equals(rel, targetRel, cmp))
+            {
+                script = GetOrParseScript(fullPath);
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     public void SeedGlobalStateInto(MuteStageState state)
     {
         foreach (var kv in GlobalCharacters)

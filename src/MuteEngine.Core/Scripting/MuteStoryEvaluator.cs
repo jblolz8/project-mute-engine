@@ -1,4 +1,7 @@
 using System.Globalization;
+using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
+using System.Text;
 
 namespace MuteEngine.Core.Scripting;
 
@@ -1045,5 +1048,294 @@ public static class MuteStoryEvaluator
             state.Sprites[charId] = sprite;
         }
         return sprite;
+    }
+
+    private sealed class StorylineScopeMetadata
+    {
+        public required int[] PlayablePcs { get; init; }
+        public required string StructureHash { get; init; }
+    }
+
+    private sealed class ScriptReplayMetadata
+    {
+        public required string ContentHash { get; init; }
+        public required Dictionary<int, MuteStorylinePcInfo> PcToInfo { get; init; }
+        public required Dictionary<string, StorylineScopeMetadata> Scopes { get; init; }
+    }
+
+    private static readonly ConditionalWeakTable<MuteParsedScript, ScriptReplayMetadata> ReplayMetadataCache = new();
+
+    public static double GetTransitionDurationSeconds(string? transitionKind)
+    {
+        if (string.IsNullOrEmpty(transitionKind))
+            return 0.0;
+
+        return transitionKind.ToLowerInvariant() switch
+        {
+            "instant" => 0.0,
+            "dissolve" => 0.45,
+            "fade" => 0.60,
+            "wipe" => 0.45,
+            "shake" or "vpunch" or "hpunch" => 0.35,
+            _ => 0.0
+        };
+    }
+
+    /// <summary>
+    /// Computes (and caches per immutable parsed script) a deterministic SHA-256 hex digest of the script's
+    /// token stream so save slots can detect exact script matches vs. post-release edits across runs and machines.
+    /// </summary>
+    public static string ComputeScriptContentHash(MuteParsedScript script)
+    {
+        ArgumentNullException.ThrowIfNull(script);
+        return GetOrBuildReplayMetadata(script).ContentHash;
+    }
+
+    /// <summary>
+    /// Returns true when a parsed <see cref="MuteStoryBeat"/> can stop or pause Live Play
+    /// (dialogue line, timed stage pause, explicit stage wait, or timed stage transition).
+    /// </summary>
+    public static bool IsPlayableBeat(MuteStoryBeat beat)
+    {
+        if (beat.IsStandaloneSpeakerHeader)
+            return false;
+
+        if (beat.DialogueText != null)
+            return true;
+
+        for (int i = 0; i < beat.Directives.Count; i++)
+        {
+            var dir = beat.Directives[i];
+            string cat = dir.Category.ToLowerInvariant();
+            if (cat is "pause" or "wait")
+            {
+                if (string.IsNullOrEmpty(dir.Target))
+                    return true;
+                if (double.TryParse(dir.Target, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out double secs) &&
+                    double.IsFinite(secs) &&
+                    secs > 0.0)
+                {
+                    return true;
+                }
+            }
+            else if (cat is "transition" or "trans")
+            {
+                if (GetTransitionDurationSeconds(dir.Target) > 0.0)
+                    return true;
+            }
+        }
+
+        return false;
+    }
+
+    public readonly record struct MuteStorylinePcInfo(
+        string StorylineName,
+        int BeatOrdinalInStoryline,
+        int PlayableBeatCount,
+        string StorylineStructureHash);
+
+    public static MuteStorylinePcInfo GetStorylineLocationForPc(MuteParsedScript script, int pc)
+    {
+        ArgumentNullException.ThrowIfNull(script);
+        var meta = GetOrBuildReplayMetadata(script);
+        if (meta.PcToInfo.TryGetValue(pc, out var info))
+            return info;
+
+        var topScope = meta.Scopes[string.Empty];
+        return new MuteStorylinePcInfo(string.Empty, -1, topScope.PlayablePcs.Length, topScope.StructureHash);
+    }
+
+    public static bool TryResolveStorylineBeatPc(
+        MuteParsedScript script,
+        string storylineName,
+        int beatOrdinalInStoryline,
+        out int resolvedPc,
+        out int playableBeatCount,
+        out string storylineStructureHash)
+    {
+        ArgumentNullException.ThrowIfNull(script);
+        resolvedPc = -1;
+        playableBeatCount = 0;
+        storylineStructureHash = string.Empty;
+
+        string key = storylineName ?? string.Empty;
+        var meta = GetOrBuildReplayMetadata(script);
+        if (!meta.Scopes.TryGetValue(key, out var scope))
+            return false;
+
+        playableBeatCount = scope.PlayablePcs.Length;
+        storylineStructureHash = scope.StructureHash;
+        if (beatOrdinalInStoryline < 0 || beatOrdinalInStoryline >= scope.PlayablePcs.Length)
+            return false;
+
+        resolvedPc = scope.PlayablePcs[beatOrdinalInStoryline];
+        return true;
+    }
+
+    private static ScriptReplayMetadata GetOrBuildReplayMetadata(MuteParsedScript script) =>
+        ReplayMetadataCache.GetValue(script, static s => BuildReplayMetadata(s));
+
+    private static ScriptReplayMetadata BuildReplayMetadata(MuteParsedScript script)
+    {
+        // 1. Compute deterministic token-stream SHA-256 once
+        var contentSb = new StringBuilder(Math.Max(64, script.LineTokens.Count * 24));
+        for (int lineIdx = 0; lineIdx < script.LineTokens.Count; lineIdx++)
+        {
+            var tokens = script.LineTokens[lineIdx];
+            for (int t = 0; t < tokens.Count; t++)
+            {
+                var tok = tokens[t];
+                if (tok.Kind is MuteTokenKind.Whitespace or MuteTokenKind.Comment)
+                    continue;
+                contentSb.Append((int)tok.Kind);
+                contentSb.Append(':');
+                contentSb.Append(tok.Text);
+                contentSb.Append('\u001F');
+            }
+            contentSb.Append('\n');
+        }
+        string contentHash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(contentSb.ToString())));
+
+        // 2. Single-pass scope indexing over RuntimeOps (O(Ops) total, zero duplicate scans)
+        int opCount = script.RuntimeOps.Count;
+        var ranges = CollectStorylineRanges(script);
+        var pcOwner = new string[opCount];
+        Array.Fill(pcOwner, string.Empty);
+        for (int r = 0; r < ranges.Count; r++)
+        {
+            var range = ranges[r];
+            for (int curPc = range.StartPc; curPc < range.EndPc; curPc++)
+            {
+                pcOwner[curPc] = range.Name;
+            }
+        }
+
+        var scopeBuilders = new Dictionary<string, (List<int> PlayablePcs, StringBuilder Sig)>(
+            ranges.Count + 1,
+            StringComparer.Ordinal);
+        scopeBuilders[string.Empty] = (new List<int>(), new StringBuilder("S:|"));
+        for (int r = 0; r < ranges.Count; r++)
+        {
+            string name = ranges[r].Name;
+            if (!scopeBuilders.ContainsKey(name))
+            {
+                var sb = new StringBuilder(64);
+                sb.Append("S:").Append(name).Append('|');
+                scopeBuilders[name] = (new List<int>(), sb);
+            }
+        }
+
+        var pcToOrdinal = new int[opCount];
+        Array.Fill(pcToOrdinal, -1);
+
+        for (int curPc = 0; curPc < opCount; curPc++)
+        {
+            string owner = pcOwner[curPc];
+            var (playablePcs, sig) = scopeBuilders[owner];
+            var op = script.RuntimeOps[curPc];
+            if (AppendPlayableOpSignature(script, op, sig))
+            {
+                pcToOrdinal[curPc] = playablePcs.Count;
+                playablePcs.Add(curPc);
+            }
+            else if (op is MuteJumpStorylineRuntimeOp storyJump)
+            {
+                sig.Append("J:").Append(storyJump.TargetStoryline).Append(';');
+            }
+        }
+
+        var scopes = new Dictionary<string, StorylineScopeMetadata>(scopeBuilders.Count, StringComparer.Ordinal);
+        foreach (var kv in scopeBuilders)
+        {
+            string structHash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(kv.Value.Sig.ToString())));
+            scopes[kv.Key] = new StorylineScopeMetadata
+            {
+                PlayablePcs = kv.Value.PlayablePcs.ToArray(),
+                StructureHash = structHash
+            };
+        }
+
+        var pcToInfo = new Dictionary<int, MuteStorylinePcInfo>(opCount);
+        for (int curPc = 0; curPc < opCount; curPc++)
+        {
+            string owner = pcOwner[curPc];
+            var scope = scopes[owner];
+            pcToInfo[curPc] = new MuteStorylinePcInfo(
+                owner,
+                pcToOrdinal[curPc],
+                scope.PlayablePcs.Length,
+                scope.StructureHash);
+        }
+
+        return new ScriptReplayMetadata
+        {
+            ContentHash = contentHash,
+            PcToInfo = pcToInfo,
+            Scopes = scopes
+        };
+    }
+
+    private static List<(string Name, int StartPc, int EndPc)> CollectStorylineRanges(MuteParsedScript script)
+    {
+        var ranges = new List<(string Name, int StartPc, int EndPc)>(script.StorylineEntryPcs.Count);
+        foreach (var kv in script.StorylineEntryPcs)
+        {
+            int entryPc = kv.Value;
+            if (entryPc < 0 || entryPc >= script.RuntimeOps.Count)
+                continue;
+
+            int endPc = script.RuntimeOps.Count;
+            if (entryPc > 0 &&
+                script.RuntimeOps[entryPc - 1] is MuteJumpRuntimeOp skipJump &&
+                skipJump.TargetPc >= entryPc &&
+                skipJump.TargetPc <= script.RuntimeOps.Count)
+            {
+                endPc = skipJump.TargetPc;
+            }
+            ranges.Add((kv.Key, entryPc, endPc));
+        }
+        return ranges;
+    }
+
+    private static bool AppendPlayableOpSignature(MuteParsedScript script, MuteRuntimeOp op, StringBuilder sig)
+    {
+        switch (op)
+        {
+            case MuteBeatRuntimeOp beatOp when beatOp.BeatIndex >= 0 && beatOp.BeatIndex < script.Beats.Count:
+            {
+                var beat = script.Beats[beatOp.BeatIndex];
+                if (!IsPlayableBeat(beat))
+                    return false;
+
+                int stopCount = 0;
+                for (int s = 0; s + 1 < beat.DialogueSegments.Count; s++)
+                {
+                    if (beat.DialogueSegments[s].WaitForClickAfter)
+                        stopCount++;
+                }
+
+                sig.Append(beat.DialogueText != null ? 'D' : 'P');
+                sig.Append(stopCount);
+                sig.Append(';');
+                return true;
+            }
+
+            case MuteInputRuntimeOp inputOp:
+                sig.Append("I:").Append(inputOp.Statement.TargetVariable).Append(';');
+                return true;
+
+            case MuteInputChoiceRuntimeOp choiceOp:
+                sig.Append("C:").Append(choiceOp.Statement.TargetVariable).Append('(');
+                for (int i = 0; i < choiceOp.Statement.Options.Count; i++)
+                {
+                    if (i > 0) sig.Append(',');
+                    sig.Append(choiceOp.Statement.Options[i].Key);
+                }
+                sig.Append(");");
+                return true;
+
+            default:
+                return false;
+        }
     }
 }

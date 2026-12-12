@@ -42,6 +42,19 @@ public static class MuteProjectFileOperations
         return normalized.Trim('/');
     }
 
+    /// <summary>
+    /// Normalizes a project-relative path and strips any leading <c>./</c> prefixes so script
+    /// lookups and persistent seen-beat keys use one identical canonical format.
+    /// </summary>
+    public static string NormalizeCanonicalRelativePath(string? relativePath)
+    {
+        string normalized = NormalizeRelativePath(relativePath);
+        while (normalized.StartsWith("./", StringComparison.Ordinal))
+            normalized = normalized[2..];
+
+        return normalized.Trim('/');
+    }
+
     public static bool IsProtectedRelativePath(string? relativePath)
     {
         string norm = NormalizeRelativePath(relativePath);
