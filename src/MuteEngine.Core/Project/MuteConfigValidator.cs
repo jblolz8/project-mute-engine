@@ -338,28 +338,58 @@ public static class MuteConfigValidator
         if (project == null)
             return;
 
-        if (!MuteProjectFileOperations.TryResolveSafeFullPath(project, normalizedRel, out string candidateFull))
+        if (project.AssetProvider is { } provider)
         {
-            diagnostics.Add(new MuteDiagnostic(
-                MuteDiagnosticSeverity.Error,
-                filePath,
-                line,
-                col,
-                "CFG008",
-                "Property \"entryScript\" cannot traverse outside the project root directory."));
-            return;
-        }
+            if (normalizedRel.Split('/').Any(seg => seg is "." or "..") ||
+                !provider.TryNormalizeToRelativePath(normalizedRel, out string providerRel))
+            {
+                diagnostics.Add(new MuteDiagnostic(
+                    MuteDiagnosticSeverity.Error,
+                    filePath,
+                    line,
+                    col,
+                    "CFG008",
+                    "Property \"entryScript\" cannot traverse outside the project root directory."));
+                return;
+            }
 
-        if (!File.Exists(candidateFull))
+            if (!provider.FileExists(providerRel))
+            {
+                diagnostics.Add(new MuteDiagnostic(
+                    MuteDiagnosticSeverity.Error,
+                    filePath,
+                    line,
+                    col,
+                    "CFG009",
+                    $"Entry script \"{normalizedRel}\" does not exist{(project.IsArchiveBacked ? " in archive" : " on disk")}."));
+                return;
+            }
+        }
+        else
         {
-            diagnostics.Add(new MuteDiagnostic(
-                MuteDiagnosticSeverity.Error,
-                filePath,
-                line,
-                col,
-                "CFG009",
-                $"Entry script \"{normalizedRel}\" does not exist on disk."));
-            return;
+            if (!MuteProjectFileOperations.TryResolveSafeFullPath(project, normalizedRel, out string candidateFull))
+            {
+                diagnostics.Add(new MuteDiagnostic(
+                    MuteDiagnosticSeverity.Error,
+                    filePath,
+                    line,
+                    col,
+                    "CFG008",
+                    "Property \"entryScript\" cannot traverse outside the project root directory."));
+                return;
+            }
+
+            if (!File.Exists(candidateFull))
+            {
+                diagnostics.Add(new MuteDiagnostic(
+                    MuteDiagnosticSeverity.Error,
+                    filePath,
+                    line,
+                    col,
+                    "CFG009",
+                    $"Entry script \"{normalizedRel}\" does not exist on disk."));
+                return;
+            }
         }
 
         if (project.IgnoreFilter.IsIgnored(normalizedRel, isDirectory: false))

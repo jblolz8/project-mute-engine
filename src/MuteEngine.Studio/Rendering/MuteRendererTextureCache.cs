@@ -1,6 +1,7 @@
 namespace MuteEngine.Studio.Rendering;
 
 using Brutal.ImGuiApi;
+using MuteEngine.Core.Project;
 
 public delegate bool MuteTryGetFileLastWriteUtc(string fullPath, out DateTime lastWriteUtc);
 public delegate bool MuteTryDecodeImage(string fullPath, out MuteDecodedImage decoded);
@@ -73,8 +74,10 @@ public sealed class MuteRendererTextureCache<THandle>
     private readonly MuteTryDecodeImage _imageDecoder;
     private readonly Dictionary<string, CachedTexture> _textures = new(StringComparer.OrdinalIgnoreCase);
 
+    private IMuteAssetProvider? _assetProvider;
     private bool _pendingStaleFilePrune;
 
+    public IMuteAssetProvider? AssetProvider => _assetProvider;
     public bool IsBuildingRenderFrame { get; set; }
     public bool HasPendingStaleFilePrune => _pendingStaleFilePrune;
     public int CachedCount => _textures.Count;
@@ -84,13 +87,25 @@ public sealed class MuteRendererTextureCache<THandle>
         Func<long>? clockMs = null,
         Func<DateTime>? utcNow = null,
         MuteTryGetFileLastWriteUtc? fileStatProvider = null,
-        MuteTryDecodeImage? imageDecoder = null)
+        MuteTryDecodeImage? imageDecoder = null,
+        IMuteAssetProvider? assetProvider = null)
     {
         _backend = backend ?? throw new ArgumentNullException(nameof(backend));
         _clockMs = clockMs ?? (static () => Environment.TickCount64);
         _utcNow = utcNow ?? (static () => DateTime.UtcNow);
         _fileStatProvider = fileStatProvider ?? DefaultTryGetFileLastWriteUtc;
         _imageDecoder = imageDecoder ?? MuteImageDecoder.TryDecodeImage;
+        _assetProvider = assetProvider;
+    }
+
+    public void SetAssetProvider(IMuteAssetProvider? assetProvider, bool clearFileCache = true)
+    {
+        if (ReferenceEquals(_assetProvider, assetProvider))
+            return;
+
+        _assetProvider = assetProvider;
+        if (clearFileCache)
+            ClearTextureCache();
     }
 
     public bool TryGetOrLoadTexture(string fullPath, out MuteGpuTexture texture)
@@ -102,22 +117,23 @@ public sealed class MuteRendererTextureCache<THandle>
             return false;
         }
 
+        string cacheKey = _assetProvider != null ? TryNormalizePath(fullPath) : fullPath;
         long nowMs = _clockMs();
 
-        if (_textures.TryGetValue(fullPath, out var cached))
+        if (_textures.TryGetValue(cacheKey, out var cached))
         {
             bool stillValid = true;
             if (cached.ForceInvalidate || nowMs >= cached.NextCheckTickMs)
             {
                 if (!cached.ForceInvalidate &&
-                    _fileStatProvider(fullPath, out var currentWriteUtc) &&
+                    TryStatTexture(cacheKey, out var currentWriteUtc) &&
                     currentWriteUtc == cached.GpuTexture.LastWriteUtc)
                 {
-                    cached.NextCheckTickMs = nowMs + HotReloadCheckIntervalMs;
+                    cached.NextCheckTickMs = IsImmutableArchiveProvider ? long.MaxValue : nowMs + HotReloadCheckIntervalMs;
                 }
                 else
                 {
-                    _textures.Remove(fullPath);
+                    _textures.Remove(cacheKey);
                     _backend.OnBeforeRetireBatch(IsBuildingRenderFrame, gpuAlreadyIdle: false);
                     _backend.RetireTexture(cached.Handle, IsBuildingRenderFrame, gpuAlreadyIdle: false);
                     stillValid = false;
@@ -148,10 +164,10 @@ public sealed class MuteRendererTextureCache<THandle>
             }
         }
 
-        if (!_fileStatProvider(fullPath, out var lastWriteUtc))
+        if (!TryStatTexture(cacheKey, out var lastWriteUtc))
             return false;
 
-        if (!_imageDecoder(fullPath, out var decoded) ||
+        if (!TryDecodeTexture(cacheKey, out var decoded) ||
             decoded.Width <= 0 ||
             decoded.Height <= 0 ||
             decoded.Frames.Length == 0)
@@ -167,13 +183,13 @@ public sealed class MuteRendererTextureCache<THandle>
             return false;
 
         texture = new MuteGpuTexture(texRef, width, height, lastWriteUtc, decoded.Frames.Length, decoded.TotalDurationMs);
-        _textures[fullPath] = new CachedTexture
+        _textures[cacheKey] = new CachedTexture
         {
             Handle = handle,
             GpuTexture = texture,
             Animation = decoded.IsAnimated ? decoded : null,
             MipBuffers = decoded.IsAnimated ? mipChain : null,
-            NextCheckTickMs = nowMs + HotReloadCheckIntervalMs,
+            NextCheckTickMs = IsImmutableArchiveProvider ? long.MaxValue : nowMs + HotReloadCheckIntervalMs,
             CurrentFrameIndex = 0,
             AnimationOriginTickMs = nowMs,
             LastSampledTickMs = nowMs
@@ -348,10 +364,10 @@ public sealed class MuteRendererTextureCache<THandle>
                 continue;
 
             if (!kv.Value.ForceInvalidate &&
-                _fileStatProvider(kv.Key, out var currentWriteUtc) &&
+                TryStatTexture(kv.Key, out var currentWriteUtc) &&
                 currentWriteUtc == kv.Value.GpuTexture.LastWriteUtc)
             {
-                kv.Value.NextCheckTickMs = nowMs + HotReloadCheckIntervalMs;
+                kv.Value.NextCheckTickMs = IsImmutableArchiveProvider ? long.MaxValue : nowMs + HotReloadCheckIntervalMs;
                 continue;
             }
 
@@ -416,6 +432,53 @@ public sealed class MuteRendererTextureCache<THandle>
         }
     }
 
+    private bool IsImmutableArchiveProvider => _assetProvider is { IsReadOnlyArchive: true };
+
+    private bool TryStatTexture(string fullPath, out DateTime lastWriteUtc)
+    {
+        if (_assetProvider != null)
+        {
+            if (_assetProvider.TryNormalizeToRelativePath(fullPath, out string relPath))
+                return _assetProvider.TryGetFileInfo(relPath, out _, out lastWriteUtc);
+
+            if (_assetProvider.IsReadOnlyArchive)
+            {
+                lastWriteUtc = default;
+                return false;
+            }
+        }
+
+        return _fileStatProvider(fullPath, out lastWriteUtc);
+    }
+
+    private bool TryDecodeTexture(string fullPath, out MuteDecodedImage decoded)
+    {
+        if (_assetProvider != null)
+        {
+            if (_assetProvider.TryNormalizeToRelativePath(fullPath, out string relPath))
+            {
+                try
+                {
+                    using var stream = _assetProvider.OpenRead(relPath);
+                    return MuteImageDecoder.TryDecodeImage(stream, out decoded);
+                }
+                catch
+                {
+                    decoded = null!;
+                    return false;
+                }
+            }
+
+            if (_assetProvider.IsReadOnlyArchive)
+            {
+                decoded = null!;
+                return false;
+            }
+        }
+
+        return _imageDecoder(fullPath, out decoded);
+    }
+
     private static bool IsDynamicKey(string key) =>
         key.StartsWith(DynamicTextureKeyPrefix, StringComparison.Ordinal);
 
@@ -431,8 +494,14 @@ public sealed class MuteRendererTextureCache<THandle>
         return true;
     }
 
-    private static string TryNormalizePath(string fullPath)
+    private string TryNormalizePath(string fullPath)
     {
+        if (_assetProvider != null && _assetProvider.TryNormalizeToRelativePath(fullPath, out string rel))
+            return _assetProvider.ResolveAssetPath(rel);
+
+        if (fullPath.Contains("://", StringComparison.Ordinal))
+            return fullPath;
+
         try
         {
             return Path.GetFullPath(fullPath);

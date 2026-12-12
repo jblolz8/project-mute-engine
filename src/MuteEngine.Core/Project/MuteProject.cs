@@ -54,6 +54,8 @@ public sealed class MuteProject
     public const string MuteIgnoreFileName = ".muteignore";
 
     public string RootDirectory { get; private set; }
+    public IMuteAssetProvider? AssetProvider { get; private set; }
+    public bool IsArchiveBacked => AssetProvider is { IsReadOnlyArchive: true };
     public MuteProjectSettings Settings { get; set; } = new();
     public MuteIgnoreFilter IgnoreFilter { get; private set; } = MuteIgnoreFilter.Empty;
 
@@ -74,11 +76,26 @@ public sealed class MuteProject
     public MuteProject(string rootDirectory)
     {
         RootDirectory = Path.GetFullPath(rootDirectory);
+        AssetProvider = new DiskMuteAssetProvider(RootDirectory);
     }
 
-    public string ProjectFilePath => Path.Combine(RootDirectory, ProjectFileName);
+    private MuteProject(IMuteAssetProvider assetProvider)
+    {
+        AssetProvider = assetProvider ?? throw new ArgumentNullException(nameof(assetProvider));
+        RootDirectory = assetProvider is DiskMuteAssetProvider diskProvider
+            ? diskProvider.RootDirectory
+            : assetProvider.RootId;
+    }
+
+    internal bool UsesDiskDirectoryScanning => AssetProvider is null or DiskMuteAssetProvider;
+
+    public string ProjectFilePath => !UsesDiskDirectoryScanning
+        ? AssetProvider!.ResolveAssetPath(ProjectFileName)
+        : Path.Combine(RootDirectory, ProjectFileName);
     public string ProjectBackupFilePath => ProjectFilePath + ".bak";
-    public string MuteIgnoreFilePath => Path.Combine(RootDirectory, MuteIgnoreFileName);
+    public string MuteIgnoreFilePath => !UsesDiskDirectoryScanning
+        ? AssetProvider!.ResolveAssetPath(MuteIgnoreFileName)
+        : Path.Combine(RootDirectory, MuteIgnoreFileName);
     public string? LastLoadError { get; private set; }
     public int AssetRegistryVersion { get; private set; }
     public string ScriptsDirectory => Path.Combine(RootDirectory, "scripts");
@@ -88,8 +105,18 @@ public sealed class MuteProject
     public string BgmDirectory => Path.Combine(AssetsDirectory, "bgm");
     public string SfxDirectory => Path.Combine(AssetsDirectory, "sfx");
 
+    public string ResolveAssetPath(string relativePath)
+    {
+        if (AssetProvider != null)
+            return AssetProvider.ResolveAssetPath(relativePath);
+
+        string norm = MuteProjectFileOperations.NormalizeRelativePath(relativePath);
+        return Path.Combine(RootDirectory, norm.Replace('/', Path.DirectorySeparatorChar));
+    }
+
     public void EnsureFolderStructure()
     {
+        ThrowIfArchiveBacked();
         Directory.CreateDirectory(RootDirectory);
         Directory.CreateDirectory(ScriptsDirectory);
         Directory.CreateDirectory(BackgroundsDirectory);
@@ -100,9 +127,16 @@ public sealed class MuteProject
 
     public void SaveProjectMetadata()
     {
+        ThrowIfArchiveBacked();
         EnsureFolderStructure();
         string json = SerializeSettingsToJson(Settings);
         File.WriteAllText(ProjectFilePath, json);
+    }
+
+    private void ThrowIfArchiveBacked()
+    {
+        if (IsArchiveBacked)
+            throw new InvalidOperationException("Cannot modify or write files on an archive-backed MuteProject.");
     }
 
     public static string SerializeSettingsToJson(MuteProjectSettings settings)
@@ -201,6 +235,50 @@ public sealed class MuteProject
         }
 
         project.RefreshAssetRegistry();
+        return project;
+    }
+
+    public static MuteProject LoadFromAssetProvider(IMuteAssetProvider provider)
+    {
+        ArgumentNullException.ThrowIfNull(provider);
+
+        var project = new MuteProject(provider);
+        if (provider.FileExists(ProjectFileName))
+        {
+            try
+            {
+                string json = provider.ReadAllText(ProjectFileName);
+                if (!project.TryReloadMetadataFromJson(json, out string? errorMessage))
+                {
+                    project.LastLoadError = errorMessage;
+                    project.Settings = new MuteProjectSettings();
+                }
+            }
+            catch (Exception ex) when (ex is not InvalidDataException and not ObjectDisposedException)
+            {
+                project.LastLoadError = ex.Message;
+                project.Settings = new MuteProjectSettings();
+            }
+        }
+
+        project.RefreshAssetRegistry();
+
+        string normalizedEntry = MuteProjectFileOperations.NormalizeRelativePath(project.Settings.EntryScript);
+        if (string.IsNullOrEmpty(normalizedEntry) || !provider.FileExists(normalizedEntry))
+        {
+            var fallbackScript = project.Entries
+                .Where(e => !e.IsDirectory &&
+                            !e.IsIgnored &&
+                            e.Category == "scripts" &&
+                            MuteAssetTypes.IsScriptFile(e.FileName))
+                .OrderBy(e => e.RelativePath, StringComparer.OrdinalIgnoreCase)
+                .FirstOrDefault();
+            if (fallbackScript != null)
+            {
+                project.Settings.EntryScript = fallbackScript.RelativePath;
+            }
+        }
+
         return project;
     }
 
@@ -326,6 +404,7 @@ public sealed class MuteProject
 
     public void SaveAsNewProject(string targetDirectory, Action<string>? postCopySetup = null)
     {
+        ThrowIfArchiveBacked();
         string destFull = Path.GetFullPath(targetDirectory);
         Directory.CreateDirectory(destFull);
 
@@ -344,6 +423,7 @@ public sealed class MuteProject
         }
 
         RootDirectory = destFull;
+        AssetProvider = new DiskMuteAssetProvider(RootDirectory);
         SaveProjectMetadata();
         postCopySetup?.Invoke(destFull);
         RefreshAssetRegistry();
@@ -351,6 +431,7 @@ public sealed class MuteProject
 
     public string CopyExternalFileIntoProject(string sourceFilePath, string? targetSubfolderRelative = null)
     {
+        ThrowIfArchiveBacked();
         if (!File.Exists(sourceFilePath))
             throw new FileNotFoundException("Dropped file not found.", sourceFilePath);
 
@@ -388,17 +469,102 @@ public sealed class MuteProject
 
     public void RefreshAssetRegistry()
     {
+        if (AssetProvider is { } provider and not DiskMuteAssetProvider)
+        {
+            IgnoreFilter = provider.FileExists(MuteIgnoreFileName)
+                ? MuteIgnoreFilter.Parse(provider.ReadAllText(MuteIgnoreFileName))
+                : MuteIgnoreFilter.Empty;
+
+            ClearAssetRegistryCollections();
+            ScanFromAssetProvider(provider);
+            AssetRegistryVersion++;
+            return;
+        }
+
         EnsureFolderStructure();
         IgnoreFilter = MuteIgnoreFilter.LoadFromProjectRoot(RootDirectory);
+        ClearAssetRegistryCollections();
+
+        ScanDirectoryRecursive(RootDirectory);
+        AssetRegistryVersion++;
+    }
+
+    internal static bool IsExcludedDirectoryName(string name) =>
+        name.StartsWith('.') ||
+        name.Equals("bin", StringComparison.OrdinalIgnoreCase) ||
+        name.Equals("obj", StringComparison.OrdinalIgnoreCase);
+
+    private void ClearAssetRegistryCollections()
+    {
         Entries.Clear();
         BackgroundKeys.Clear();
         BgmKeys.Clear();
         SfxKeys.Clear();
         CharacterExpressions.Clear();
         ResolvedAssetPaths.Clear();
+    }
 
-        ScanDirectoryRecursive(RootDirectory);
-        AssetRegistryVersion++;
+    private void ScanFromAssetProvider(IMuteAssetProvider provider)
+    {
+        var seenDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var sortedFiles = provider.EnumerateFiles()
+            .Select(MuteProjectFileOperations.NormalizeRelativePath)
+            .Where(p => !string.IsNullOrEmpty(p))
+            .OrderBy(p => p, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        // Synthesize virtual directory entries so Entries mirrors disk directory topology
+        var dirs = new List<string>();
+        foreach (string relFile in sortedFiles)
+        {
+            string[] segments = relFile.Split('/', StringSplitOptions.RemoveEmptyEntries);
+            for (int i = 0; i < segments.Length - 1; i++)
+            {
+                if (IsExcludedDirectoryName(segments[i]))
+                {
+                    break;
+                }
+
+                string dirRel = string.Join('/', segments, 0, i + 1);
+                if (seenDirs.Add(dirRel))
+                    dirs.Add(dirRel);
+            }
+        }
+
+        dirs.Sort(StringComparer.OrdinalIgnoreCase);
+        foreach (string relDir in dirs)
+        {
+            string dirName = Path.GetFileName(relDir);
+            bool dirIgnored = IgnoreFilter.IsIgnored(relDir, isDirectory: true);
+            Entries.Add(new MuteAssetEntry
+            {
+                RelativePath = relDir,
+                FullPath = provider.ResolveAssetPath(relDir),
+                Category = GetCategoryForRelativePath(relDir),
+                AssetKey = dirName,
+                FileName = dirName,
+                IsDirectory = true,
+                IsIgnored = dirIgnored
+            });
+        }
+
+        foreach (string relFile in sortedFiles)
+        {
+            string[] segments = relFile.Split('/', StringSplitOptions.RemoveEmptyEntries);
+            bool insideSkippedDir = false;
+            for (int i = 0; i < segments.Length - 1; i++)
+            {
+                if (IsExcludedDirectoryName(segments[i]))
+                {
+                    insideSkippedDir = true;
+                    break;
+                }
+            }
+            if (insideSkippedDir)
+                continue;
+
+            AddScannedFileEntry(relFile, provider.ResolveAssetPath(relFile));
+        }
     }
 
     private void ScanDirectoryRecursive(string currentDir)
@@ -406,7 +572,7 @@ public sealed class MuteProject
         foreach (string subDir in Directory.GetDirectories(currentDir).OrderBy(d => d, StringComparer.OrdinalIgnoreCase))
         {
             string name = Path.GetFileName(subDir);
-            if (name.StartsWith('.') || name.Equals("bin", StringComparison.OrdinalIgnoreCase) || name.Equals("obj", StringComparison.OrdinalIgnoreCase))
+            if (IsExcludedDirectoryName(name))
                 continue;
 
             string relDir = Path.GetRelativePath(RootDirectory, subDir).Replace('\\', '/');
@@ -428,72 +594,83 @@ public sealed class MuteProject
         foreach (string file in Directory.GetFiles(currentDir).OrderBy(f => f, StringComparer.OrdinalIgnoreCase))
         {
             string relFile = Path.GetRelativePath(RootDirectory, file).Replace('\\', '/');
-            string category = GetCategoryForRelativePath(relFile);
-            string key = Path.GetFileNameWithoutExtension(file);
-            string ext = Path.GetExtension(file).ToLowerInvariant();
-            bool fileIgnored = IgnoreFilter.IsIgnored(relFile, isDirectory: false);
+            AddScannedFileEntry(relFile, file);
+        }
+    }
 
-            Entries.Add(new MuteAssetEntry
-            {
-                RelativePath = relFile,
-                FullPath = file,
-                Category = category,
-                AssetKey = key,
-                FileName = Path.GetFileName(file),
-                IsDirectory = false,
-                IsIgnored = fileIgnored
-            });
+    private void AddScannedFileEntry(string relFile, string fullPath)
+    {
+        string fileName = Path.GetFileName(relFile);
+        string category = GetCategoryForRelativePath(relFile);
+        string key = Path.GetFileNameWithoutExtension(fileName);
+        string ext = Path.GetExtension(fileName).ToLowerInvariant();
+        bool fileIgnored = IgnoreFilter.IsIgnored(relFile, isDirectory: false);
 
-            if (fileIgnored)
-                continue;
+        Entries.Add(new MuteAssetEntry
+        {
+            RelativePath = relFile,
+            FullPath = fullPath,
+            Category = category,
+            AssetKey = key,
+            FileName = fileName,
+            IsDirectory = false,
+            IsIgnored = fileIgnored
+        });
 
-            if (category == "bg" && MuteAssetTypes.IsImageFile(ext))
+        if (!fileIgnored)
+            RegisterAssetFile(relFile, fullPath, category, key, ext);
+    }
+
+    private void RegisterAssetFile(string relFile, string resolvedPath, string category, string key, string ext)
+    {
+        if (category == "bg" && MuteAssetTypes.IsImageFile(ext))
+        {
+            BackgroundKeys.Add(key);
+            ResolvedAssetPaths[$"bg.{key}"] = resolvedPath;
+        }
+        else if (category == "bgm" && MuteAssetTypes.IsAudioFile(ext))
+        {
+            BgmKeys.Add(key);
+            ResolvedAssetPaths[$"bgm.{key}"] = resolvedPath;
+        }
+        else if (category == "sfx" && MuteAssetTypes.IsAudioFile(ext))
+        {
+            SfxKeys.Add(key);
+            ResolvedAssetPaths[$"sfx.{key}"] = resolvedPath;
+        }
+        else if (category == "sprites" && MuteAssetTypes.IsImageFile(ext))
+        {
+            // Expect either assets/sprites/<char>/<expr>.png or assets/sprites/<char>_<expr>.png
+            string relToSprites = relFile.StartsWith("assets/sprites/", StringComparison.OrdinalIgnoreCase)
+                ? relFile["assets/sprites/".Length..]
+                : relFile;
+            string[] parts = relToSprites.Split('/', StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length >= 2)
             {
-                BackgroundKeys.Add(key);
-                ResolvedAssetPaths[$"bg.{key}"] = file;
-            }
-            else if (category == "bgm" && MuteAssetTypes.IsAudioFile(ext))
-            {
-                BgmKeys.Add(key);
-                ResolvedAssetPaths[$"bgm.{key}"] = file;
-            }
-            else if (category == "sfx" && MuteAssetTypes.IsAudioFile(ext))
-            {
-                SfxKeys.Add(key);
-                ResolvedAssetPaths[$"sfx.{key}"] = file;
-            }
-            else if (category == "sprites" && MuteAssetTypes.IsImageFile(ext))
-            {
-                // Expect either assets/sprites/<char>/<expr>.png or assets/sprites/<char>_<expr>.png
-                string relToSprites = Path.GetRelativePath(SpritesDirectory, file).Replace('\\', '/');
-                string[] parts = relToSprites.Split('/', StringSplitOptions.RemoveEmptyEntries);
-                if (parts.Length >= 2)
+                string charId = parts[0];
+                string exprName = Path.GetFileNameWithoutExtension(parts[^1]);
+                if (!CharacterExpressions.TryGetValue(charId, out var set))
                 {
-                    string charId = parts[0];
-                    string exprName = Path.GetFileNameWithoutExtension(parts[^1]);
+                    set = new HashSet<string>(StringComparer.Ordinal);
+                    CharacterExpressions[charId] = set;
+                }
+                set.Add(exprName);
+                ResolvedAssetPaths[$"sprite.{charId}.{exprName}"] = resolvedPath;
+            }
+            else if (parts.Length == 1)
+            {
+                int underscore = key.IndexOf('_');
+                if (underscore > 0 && underscore < key.Length - 1)
+                {
+                    string charId = key[..underscore];
+                    string exprName = key[(underscore + 1)..];
                     if (!CharacterExpressions.TryGetValue(charId, out var set))
                     {
                         set = new HashSet<string>(StringComparer.Ordinal);
                         CharacterExpressions[charId] = set;
                     }
                     set.Add(exprName);
-                    ResolvedAssetPaths[$"sprite.{charId}.{exprName}"] = file;
-                }
-                else if (parts.Length == 1)
-                {
-                    int underscore = key.IndexOf('_');
-                    if (underscore > 0 && underscore < key.Length - 1)
-                    {
-                        string charId = key[..underscore];
-                        string exprName = key[(underscore + 1)..];
-                        if (!CharacterExpressions.TryGetValue(charId, out var set))
-                        {
-                            set = new HashSet<string>(StringComparer.Ordinal);
-                            CharacterExpressions[charId] = set;
-                        }
-                        set.Add(exprName);
-                        ResolvedAssetPaths[$"sprite.{charId}.{exprName}"] = file;
-                    }
+                    ResolvedAssetPaths[$"sprite.{charId}.{exprName}"] = resolvedPath;
                 }
             }
         }

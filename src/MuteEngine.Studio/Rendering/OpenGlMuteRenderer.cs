@@ -4,6 +4,7 @@ using Brutal.ImGuiApi;
 using Brutal.ImGuiApi.Backends;
 using Brutal.Numerics;
 using Brutal.OpenGlApi;
+using MuteEngine.Core.Project;
 
 namespace MuteEngine.Studio.Rendering;
 
@@ -162,6 +163,8 @@ public unsafe sealed class OpenGlMuteRenderer : IMuteRenderer, IMuteTextureCache
     public void InvalidateTexture(string fullPath) => _textureCache.InvalidateTexture(fullPath);
 
     public void PruneStaleFileTextures() => _textureCache.PruneStaleFileTextures();
+
+    public void SetAssetProvider(IMuteAssetProvider? assetProvider) => _textureCache.SetAssetProvider(assetProvider);
 
     public void ClearTextureCache() => _textureCache.ClearTextureCache();
 

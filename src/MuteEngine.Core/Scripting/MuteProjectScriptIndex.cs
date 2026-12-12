@@ -72,21 +72,23 @@ public sealed class MuteProjectScriptIndex
         {
             foreach (var kv in openDocumentLines)
             {
-                index._openBuffers[Path.GetFullPath(kv.Key)] = kv.Value;
+                index._openBuffers[index.NormalizePathKey(kv.Key)] = kv.Value;
             }
         }
 
         StringComparison pathCmp = OperatingSystem.IsWindows()
             ? StringComparison.OrdinalIgnoreCase
             : StringComparison.Ordinal;
-        MuteProjectScriptIndex? reusablePrevious =
-            previousIndex != null &&
-            string.Equals(
-                Path.TrimEndingDirectorySeparator(Path.GetFullPath(previousIndex._project.RootDirectory)),
-                Path.TrimEndingDirectorySeparator(Path.GetFullPath(project.RootDirectory)),
-                pathCmp)
-                ? previousIndex
-                : null;
+        bool sameRoot = !project.UsesDiskDirectoryScanning
+            ? previousIndex != null &&
+              ReferenceEquals(previousIndex._project.AssetProvider, project.AssetProvider)
+            : previousIndex != null &&
+              previousIndex._project.UsesDiskDirectoryScanning &&
+              string.Equals(
+                  Path.TrimEndingDirectorySeparator(Path.GetFullPath(previousIndex._project.RootDirectory)),
+                  Path.TrimEndingDirectorySeparator(Path.GetFullPath(project.RootDirectory)),
+                  pathCmp);
+        MuteProjectScriptIndex? reusablePrevious = sameRoot ? previousIndex : null;
 
         index.DiscoverAndIndexSymbols(reusablePrevious);
         return index;
@@ -97,8 +99,13 @@ public sealed class MuteProjectScriptIndex
         StringComparison pathCmp = OperatingSystem.IsWindows()
             ? StringComparison.OrdinalIgnoreCase
             : StringComparison.Ordinal;
-        string rootFull = Path.TrimEndingDirectorySeparator(Path.GetFullPath(_project.RootDirectory));
-        string rootPrefix = rootFull + Path.DirectorySeparatorChar;
+        bool usesDisk = _project.UsesDiskDirectoryScanning;
+        string rootFull = usesDisk
+            ? Path.TrimEndingDirectorySeparator(Path.GetFullPath(_project.RootDirectory))
+            : _project.RootDirectory;
+        string rootPrefix = usesDisk
+            ? rootFull + Path.DirectorySeparatorChar
+            : string.Empty;
 
         var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -107,7 +114,7 @@ public sealed class MuteProjectScriptIndex
             if (entry.IsDirectory || entry.IsIgnored || !MuteAssetTypes.IsScriptFile(entry.FileName))
                 continue;
 
-            string full = Path.GetFullPath(entry.FullPath);
+            string full = NormalizePathKey(entry.FullPath);
             if (seenPaths.Add(full))
             {
                 _scriptPaths.Add(full);
@@ -119,11 +126,20 @@ public sealed class MuteProjectScriptIndex
             if (!MuteAssetTypes.IsScriptFile(openPath))
                 continue;
 
-            string full = Path.GetFullPath(openPath);
-            if (!full.StartsWith(rootPrefix, pathCmp))
-                continue;
+            string full = NormalizePathKey(openPath);
+            string rel;
+            if (_project.AssetProvider is { } provider)
+            {
+                if (!provider.TryNormalizeToRelativePath(full, out rel))
+                    continue;
+            }
+            else
+            {
+                if (!full.StartsWith(rootPrefix, pathCmp))
+                    continue;
+                rel = Path.GetRelativePath(rootFull, full).Replace('\\', '/');
+            }
 
-            string rel = Path.GetRelativePath(rootFull, full).Replace('\\', '/');
             if (_project.IgnoreFilter.IsIgnored(rel, isDirectory: false))
                 continue;
 
@@ -163,7 +179,7 @@ public sealed class MuteProjectScriptIndex
                 rawParsed = MuteParser.Parse([string.Empty], fullPath);
             }
 
-            string relPath = Path.GetRelativePath(rootFull, fullPath).Replace('\\', '/');
+            string relPath = GetRelativePathForKey(rootFull, fullPath);
             preliminaryScripts.Add((fullPath, relPath, rawParsed, reusedClosedDisk));
 
             foreach (var stmt in rawParsed.Statements)
@@ -173,7 +189,7 @@ public sealed class MuteProjectScriptIndex
                     var decl = globalCharStmt.Declaration;
                     if (GlobalCharacters.TryGetValue(decl.CharId, out var existingChar))
                     {
-                        string prevRel = Path.GetRelativePath(rootFull, existingChar.FilePath).Replace('\\', '/');
+                        string prevRel = GetRelativePathForKey(rootFull, existingChar.FilePath);
                         AddCrossFileDiagnostic(new MuteDiagnostic(
                             MuteDiagnosticSeverity.Error,
                             fullPath,
@@ -229,7 +245,7 @@ public sealed class MuteProjectScriptIndex
                 string varName = globalVarStmt.TargetVariable;
                 if (GlobalCharacters.TryGetValue(varName, out var charConflict))
                 {
-                    string prevRel = Path.GetRelativePath(rootFull, charConflict.FilePath).Replace('\\', '/');
+                    string prevRel = GetRelativePathForKey(rootFull, charConflict.FilePath);
                     AddCrossFileDiagnostic(new MuteDiagnostic(
                         MuteDiagnosticSeverity.Error,
                         fullPath,
@@ -242,7 +258,7 @@ public sealed class MuteProjectScriptIndex
 
                 if (GlobalVariables.TryGetValue(varName, out var existingVar))
                 {
-                    string prevRel = Path.GetRelativePath(rootFull, existingVar.FilePath).Replace('\\', '/');
+                    string prevRel = GetRelativePathForKey(rootFull, existingVar.FilePath);
                     AddCrossFileDiagnostic(new MuteDiagnostic(
                         MuteDiagnosticSeverity.Error,
                         fullPath,
@@ -296,15 +312,11 @@ public sealed class MuteProjectScriptIndex
         reusedFromPrevious = false;
         try
         {
-            var fi = new FileInfo(fullPath);
-            if (!fi.Exists)
+            if (!TryStatProjectFile(fullPath, out DateTime lastWrite, out long len, out string? providerRel))
             {
                 entry = null!;
                 return false;
             }
-
-            DateTime lastWrite = fi.LastWriteTimeUtc;
-            long len = fi.Length;
 
             if (previousIndex != null &&
                 previousIndex._diskScriptCache.TryGetValue(fullPath, out var prevEntry) &&
@@ -317,14 +329,14 @@ public sealed class MuteProjectScriptIndex
                 return true;
             }
 
-            string raw = File.ReadAllText(fullPath);
+            string raw = ReadProjectFileText(fullPath, providerRel);
             string[] lines = raw.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
             var rawParsed = MuteParser.Parse(lines, fullPath);
             entry = new CachedDiskScript(lastWrite, len, lines, rawParsed);
             _diskScriptCache[fullPath] = entry;
             return true;
         }
-        catch
+        catch (Exception ex) when (ex is not InvalidDataException and not ObjectDisposedException)
         {
             entry = null!;
             return false;
@@ -411,7 +423,7 @@ public sealed class MuteProjectScriptIndex
 
     public Dictionary<string, MuteCharDeclaration> GetExternalCharactersForFile(string filePath)
     {
-        string full = Path.GetFullPath(filePath);
+        string full = NormalizePathKey(filePath);
         var dict = new Dictionary<string, MuteCharDeclaration>(StringComparer.Ordinal);
         foreach (var kv in GlobalCharacters)
         {
@@ -425,7 +437,7 @@ public sealed class MuteProjectScriptIndex
 
     public HashSet<string> GetExternalVariableNamesForFile(string filePath)
     {
-        string full = Path.GetFullPath(filePath);
+        string full = NormalizePathKey(filePath);
         var set = new HashSet<string>(StringComparer.Ordinal);
         foreach (var kv in GlobalVariables)
         {
@@ -439,7 +451,7 @@ public sealed class MuteProjectScriptIndex
 
     public MuteParsedScript ParseAndLintScript(IReadOnlyList<string> lines, string filePath, bool includeAssetDiagnostics = true)
     {
-        string full = Path.GetFullPath(filePath);
+        string full = NormalizePathKey(filePath);
         var extChars = GetExternalCharactersForFile(full);
         var extVars = GetExternalVariableNamesForFile(full);
 
@@ -462,7 +474,7 @@ public sealed class MuteProjectScriptIndex
 
     public MuteParsedScript GetOrParseScript(string filePath, bool includeAssetDiagnostics = false)
     {
-        string full = Path.GetFullPath(filePath);
+        string full = NormalizePathKey(filePath);
         if (_parsedCache.TryGetValue(full, out var cached))
             return cached.Parsed;
 
@@ -515,7 +527,7 @@ public sealed class MuteProjectScriptIndex
         var all = new List<MuteDiagnostic>();
 
         // 1. project.mute.json
-        if (File.Exists(_project.ProjectFilePath) || _openBuffers.ContainsKey(_project.ProjectFilePath))
+        if (ProjectFileExists(_project.ProjectFilePath) || _openBuffers.ContainsKey(_project.ProjectFilePath))
         {
             var jsonLines = GetLinesForPath(_project.ProjectFilePath);
             var jsonParsed = MuteConfigValidator.ParseAndValidateProjectJson(jsonLines, _project.ProjectFilePath, _project, this);
@@ -523,7 +535,7 @@ public sealed class MuteProjectScriptIndex
         }
 
         // 2. .muteignore
-        if (File.Exists(_project.MuteIgnoreFilePath) || _openBuffers.ContainsKey(_project.MuteIgnoreFilePath))
+        if (ProjectFileExists(_project.MuteIgnoreFilePath) || _openBuffers.ContainsKey(_project.MuteIgnoreFilePath))
         {
             var ignoreLines = GetLinesForPath(_project.MuteIgnoreFilePath);
             var ignoreParsed = MuteConfigValidator.ParseAndValidateMuteIgnore(ignoreLines, _project.MuteIgnoreFilePath, _project);
@@ -554,7 +566,7 @@ public sealed class MuteProjectScriptIndex
 
     private IReadOnlyList<string> GetLinesForPath(string fullPath)
     {
-        string normalized = Path.GetFullPath(fullPath);
+        string normalized = NormalizePathKey(fullPath);
         if (_openBuffers.TryGetValue(normalized, out var openLines))
             return openLines;
 
@@ -563,12 +575,9 @@ public sealed class MuteProjectScriptIndex
 
         try
         {
-            var fi = new FileInfo(normalized);
-            if (!fi.Exists)
+            if (!TryStatProjectFile(normalized, out DateTime lastWrite, out long len, out string? providerRel))
                 return [string.Empty];
 
-            DateTime lastWrite = fi.LastWriteTimeUtc;
-            long len = fi.Length;
             if (_diskTextCache.TryGetValue(normalized, out var cachedText) &&
                 cachedText.LastWriteUtc == lastWrite &&
                 cachedText.Length == len)
@@ -576,15 +585,99 @@ public sealed class MuteProjectScriptIndex
                 return cachedText.Lines;
             }
 
-            string raw = File.ReadAllText(normalized);
+            string raw = ReadProjectFileText(normalized, providerRel);
             string[] lines = raw.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
             _diskTextCache[normalized] = new CachedDiskText(lastWrite, len, lines);
             return lines;
         }
-        catch
+        catch (Exception ex) when (ex is not InvalidDataException and not ObjectDisposedException)
         {
             return [string.Empty];
         }
+    }
+
+    private bool TryStatProjectFile(string normalizedPath, out DateTime lastWriteUtc, out long length, out string? providerRel)
+    {
+        if (_project.AssetProvider is { } provider)
+        {
+            if (provider.TryNormalizeToRelativePath(normalizedPath, out string rel))
+            {
+                providerRel = rel;
+                return provider.TryGetFileInfo(rel, out length, out lastWriteUtc);
+            }
+
+            if (!_project.UsesDiskDirectoryScanning)
+            {
+                lastWriteUtc = DateTime.MinValue;
+                length = 0;
+                providerRel = null;
+                return false;
+            }
+        }
+
+        providerRel = null;
+        var fi = new FileInfo(normalizedPath);
+        if (!fi.Exists)
+        {
+            lastWriteUtc = DateTime.MinValue;
+            length = 0;
+            return false;
+        }
+
+        lastWriteUtc = fi.LastWriteTimeUtc;
+        length = fi.Length;
+        return true;
+    }
+
+    private string ReadProjectFileText(string normalizedPath, string? providerRel)
+    {
+        if (providerRel != null && _project.AssetProvider is { } provider)
+            return provider.ReadAllText(providerRel);
+
+        return File.ReadAllText(normalizedPath);
+    }
+
+    private bool ProjectFileExists(string path)
+    {
+        if (_project.AssetProvider is { } provider)
+        {
+            if (provider.TryNormalizeToRelativePath(path, out string rel))
+                return provider.FileExists(rel);
+            if (!_project.UsesDiskDirectoryScanning)
+                return false;
+        }
+
+        return File.Exists(path);
+    }
+
+    private string NormalizePathKey(string path)
+    {
+        if (_project.AssetProvider is { } provider)
+        {
+            if (provider.TryNormalizeToRelativePath(path, out string rel))
+                return provider.ResolveAssetPath(rel);
+            if (!_project.UsesDiskDirectoryScanning)
+                return path;
+        }
+
+        if (path.Contains("://", StringComparison.Ordinal))
+            return path;
+
+        return Path.GetFullPath(path);
+    }
+
+    private string GetRelativePathForKey(string rootFull, string normalizedPath)
+    {
+        if (_project.AssetProvider is { } provider &&
+            provider.TryNormalizeToRelativePath(normalizedPath, out string rel))
+        {
+            return rel;
+        }
+
+        if (!_project.UsesDiskDirectoryScanning)
+            return normalizedPath;
+
+        return Path.GetRelativePath(rootFull, normalizedPath).Replace('\\', '/');
     }
 
     private void AddCrossFileDiagnostic(MuteDiagnostic diag)

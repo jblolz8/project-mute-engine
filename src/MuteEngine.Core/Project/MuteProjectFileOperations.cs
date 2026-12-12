@@ -288,7 +288,9 @@ public static class MuteProjectFileOperations
 
         if (entry.Category == "sprites" && MuteAssetTypes.IsImageFile(ext))
         {
-            string relToSprites = Path.GetRelativePath(project.SpritesDirectory, entry.FullPath).Replace('\\', '/');
+            string relToSprites = entry.RelativePath.StartsWith("assets/sprites/", StringComparison.OrdinalIgnoreCase)
+                ? entry.RelativePath["assets/sprites/".Length..]
+                : entry.RelativePath;
             string[] parts = relToSprites.Split('/', StringSplitOptions.RemoveEmptyEntries);
             if (parts.Length >= 2)
             {

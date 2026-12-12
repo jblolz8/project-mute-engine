@@ -1,5 +1,6 @@
 using Brutal.ImGuiApi;
 using Brutal.Numerics;
+using MuteEngine.Core.Project;
 
 namespace MuteEngine.Studio.Rendering;
 
@@ -69,6 +70,7 @@ public interface IMuteRenderer : IDisposable
     void RemoveDynamicTexture(string key);
     void InvalidateTexture(string fullPath);
     void PruneStaleFileTextures() { }
+    void SetAssetProvider(IMuteAssetProvider? assetProvider) { }
     void ClearTextureCache();
     void RenderFrame(Action buildImGuiAction);
 }

@@ -9,7 +9,11 @@ public unsafe sealed class MuteAudioService : IDisposable
     public const float DefaultVolume = 0.20f;
     private const uint DefaultPlaybackDevice = 0xFFFFFFFFu;
 
-    private readonly record struct CachedAudioEntry(MixAudio Audio, DateTime LastWriteUtc, long FileLength);
+    private readonly record struct CachedAudioEntry(
+        MixAudio Audio,
+        DateTime LastWriteUtc,
+        long FileLength,
+        IMuteAssetProvider? Provider);
 
     private bool _initialized;
     private MixMixer _mixer;
@@ -18,6 +22,9 @@ public unsafe sealed class MuteAudioService : IDisposable
     private MixTrack _auditionTrack;
     private readonly Dictionary<string, CachedAudioEntry> _loadedAudio = new(StringComparer.OrdinalIgnoreCase);
 
+    private IMuteAssetProvider? _assetProvider;
+    private IMuteAssetProvider? _currentBgmProvider;
+    private IMuteAssetProvider? _auditionProvider;
     private string? _currentBgmKey;
     private string? _currentBgmResolvedPath;
     private DateTime _currentBgmLastWriteUtc;
@@ -33,13 +40,25 @@ public unsafe sealed class MuteAudioService : IDisposable
     private float _volume = DefaultVolume;
 
     public MuteAudioWaveformCache Waveforms { get; } = new();
+    public IMuteAssetProvider? AssetProvider => _assetProvider;
     public bool IsHardwareInitialized => _initialized;
+
+    public void SetAssetProvider(IMuteAssetProvider? assetProvider)
+    {
+        if (ReferenceEquals(_assetProvider, assetProvider))
+            return;
+
+        ClearCache();
+        _assetProvider = assetProvider;
+    }
 
     public float Volume
     {
         get => _volume;
         set
         {
+            if (float.IsNaN(value))
+                return;
             float clamped = Math.Clamp(value, 0.0f, 1.0f);
             if (MathF.Abs(_volume - clamped) < 0.0001f)
                 return;
@@ -146,7 +165,7 @@ public unsafe sealed class MuteAudioService : IDisposable
             return false;
         }
 
-        string normalized = Path.GetFullPath(fullPath);
+        string normalized = NormalizeAudioPath(fullPath, _assetProvider);
         if (!string.IsNullOrEmpty(_auditioningFilePath) &&
             string.Equals(_auditioningFilePath, normalized, StringComparison.OrdinalIgnoreCase) &&
             !_auditionPaused)
@@ -166,8 +185,8 @@ public unsafe sealed class MuteAudioService : IDisposable
             return false;
         }
 
-        string normalized = Path.GetFullPath(fullPath);
-        if (!File.Exists(normalized))
+        string normalized = NormalizeAudioPath(fullPath, _assetProvider);
+        if (!TryGetAudioSignature(normalized, _assetProvider, out var audWriteUtc, out var audLen))
         {
             StopAudition();
             return false;
@@ -175,15 +194,19 @@ public unsafe sealed class MuteAudioService : IDisposable
 
         StopAudition();
         _auditioningFilePath = normalized;
-        TryGetFileSignature(normalized, out _auditionLastWriteUtc, out _auditionFileLength);
+        _auditionProvider = _assetProvider;
+        _auditionLastWriteUtc = audWriteUtc;
+        _auditionFileLength = audLen;
         _auditionPaused = false;
-        _virtualAuditionDurationSeconds = ResolveDurationSeconds(normalized);
+        _virtualAuditionDurationSeconds = ResolveDurationSeconds(normalized, _assetProvider);
+        double safeStart = double.IsFinite(startSeconds) ? startSeconds : 0.0;
         _virtualAuditionPosSeconds = _virtualAuditionDurationSeconds > 0.0
-            ? Math.Clamp(startSeconds, 0.0, _virtualAuditionDurationSeconds)
-            : Math.Max(0.0, startSeconds);
+            ? Math.Clamp(safeStart, 0.0, _virtualAuditionDurationSeconds)
+            : Math.Max(0.0, safeStart);
         AuditionPlayCount++;
         LastEffectiveAuditionLoops = _auditionLoop ? -1 : 0;
         _currentBgmKey = null;
+        _currentBgmProvider = null;
         _currentBgmResolvedPath = null;
         IsBgmPlaying = false;
         LastEffectiveBgmLoops = 0;
@@ -194,7 +217,7 @@ public unsafe sealed class MuteAudioService : IDisposable
             {
                 _bgmTrack.Stop(0);
 
-                var audio = GetOrLoadAudio(normalized);
+                var audio = GetOrLoadAudio(normalized, _assetProvider);
                 if (!audio.Equals(default))
                 {
                     _auditionTrack.SetAudio(audio);
@@ -265,7 +288,7 @@ public unsafe sealed class MuteAudioService : IDisposable
         if (string.IsNullOrWhiteSpace(fullPath))
             return false;
 
-        string normalized = Path.GetFullPath(fullPath);
+        string normalized = NormalizeAudioPath(fullPath, _assetProvider);
         if (IsAuditioning && string.Equals(_auditioningFilePath, normalized, StringComparison.OrdinalIgnoreCase))
         {
             if (_auditionPaused)
@@ -286,12 +309,15 @@ public unsafe sealed class MuteAudioService : IDisposable
         if (string.IsNullOrWhiteSpace(fullPath))
             return;
 
-        string normalized = Path.GetFullPath(fullPath);
-        if (!File.Exists(normalized))
+        string normalized = NormalizeAudioPath(fullPath, _assetProvider);
+        if (!TryGetAudioSignature(normalized, _assetProvider, out var audWriteUtc, out var audLen))
             return;
 
-        double duration = knownDurationSeconds > 0.0 ? knownDurationSeconds : ResolveDurationSeconds(normalized);
-        float t = Math.Clamp(normalized01, 0.0f, 1.0f);
+        double safeKnownDuration = double.IsFinite(knownDurationSeconds) && knownDurationSeconds > 0.0
+            ? knownDurationSeconds
+            : 0.0;
+        double duration = safeKnownDuration > 0.0 ? safeKnownDuration : ResolveDurationSeconds(normalized, _assetProvider);
+        float t = float.IsNaN(normalized01) ? 0.0f : Math.Clamp(normalized01, 0.0f, 1.0f);
         double targetSec = duration > 0.0 ? t * duration : 0.0;
 
         if (IsAuditioning && string.Equals(_auditioningFilePath, normalized, StringComparison.OrdinalIgnoreCase))
@@ -319,11 +345,14 @@ public unsafe sealed class MuteAudioService : IDisposable
         // and pressing Play resumes right from the scrubbed needle position.
         StopAudition();
         _auditioningFilePath = normalized;
-        TryGetFileSignature(normalized, out _auditionLastWriteUtc, out _auditionFileLength);
+        _auditionProvider = _assetProvider;
+        _auditionLastWriteUtc = audWriteUtc;
+        _auditionFileLength = audLen;
         _auditionPaused = true;
         _virtualAuditionDurationSeconds = duration;
         _virtualAuditionPosSeconds = targetSec;
         _currentBgmKey = null;
+        _currentBgmProvider = null;
         _currentBgmResolvedPath = null;
         IsBgmPlaying = false;
         LastEffectiveBgmLoops = 0;
@@ -334,7 +363,7 @@ public unsafe sealed class MuteAudioService : IDisposable
             {
                 _bgmTrack.Stop(0);
 
-                var audio = GetOrLoadAudio(normalized);
+                var audio = GetOrLoadAudio(normalized, _assetProvider);
                 if (!audio.Equals(default))
                 {
                     _auditionTrack.SetAudio(audio);
@@ -358,11 +387,14 @@ public unsafe sealed class MuteAudioService : IDisposable
         if (!IsAuditioning || string.IsNullOrWhiteSpace(fullPath))
             return 0.0;
 
-        string normalized = Path.GetFullPath(fullPath);
+        string normalized = NormalizeAudioPath(fullPath, _assetProvider);
         if (!string.Equals(_auditioningFilePath, normalized, StringComparison.OrdinalIgnoreCase))
             return 0.0;
 
-        double duration = knownDurationSeconds > 0.0 ? knownDurationSeconds : _virtualAuditionDurationSeconds;
+        double safeKnownDuration = double.IsFinite(knownDurationSeconds) && knownDurationSeconds > 0.0
+            ? knownDurationSeconds
+            : 0.0;
+        double duration = safeKnownDuration > 0.0 ? safeKnownDuration : _virtualAuditionDurationSeconds;
 
         if (_initialized && !_auditionPaused)
         {
@@ -382,14 +414,15 @@ public unsafe sealed class MuteAudioService : IDisposable
             }
         }
 
+        double safePos = double.IsFinite(_virtualAuditionPosSeconds) ? _virtualAuditionPosSeconds : 0.0;
         if (duration > 0.0)
         {
             return _auditionLoop
-                ? (_virtualAuditionPosSeconds % duration)
-                : Math.Clamp(_virtualAuditionPosSeconds, 0.0, duration);
+                ? (((safePos % duration) + duration) % duration)
+                : Math.Clamp(safePos, 0.0, duration);
         }
 
-        return Math.Max(0.0, _virtualAuditionPosSeconds);
+        return Math.Max(0.0, safePos);
     }
 
     public void Update(double deltaTimeSeconds)
@@ -416,9 +449,13 @@ public unsafe sealed class MuteAudioService : IDisposable
             return;
         }
 
-        if (!_auditionPaused && deltaTimeSeconds > 0.0)
+        if (!_auditionPaused && double.IsFinite(deltaTimeSeconds) && deltaTimeSeconds > 0.0)
         {
-            _virtualAuditionPosSeconds += deltaTimeSeconds;
+            double nextPos = _virtualAuditionPosSeconds + deltaTimeSeconds;
+            if (!double.IsFinite(nextPos))
+                return;
+
+            _virtualAuditionPosSeconds = nextPos;
             if (_virtualAuditionDurationSeconds > 0.0 && _virtualAuditionPosSeconds >= _virtualAuditionDurationSeconds)
             {
                 if (_auditionLoop)
@@ -429,31 +466,70 @@ public unsafe sealed class MuteAudioService : IDisposable
         }
     }
 
-    private double ResolveDurationSeconds(string normalizedFullPath)
+    private double ResolveDurationSeconds(string normalizedFullPath, IMuteAssetProvider? provider)
     {
-        if (Waveforms.TryGetOrDecode(normalizedFullPath, _initialized, out var wf) && wf != null && wf.DurationSeconds > 0.0)
-            return wf.DurationSeconds;
+        bool isNonDiskProvider = provider is not null and not DiskMuteAssetProvider;
+
+        if (isNonDiskProvider)
+        {
+            if (_initialized)
+            {
+                double hwDuration = TryResolveHardwareAudioDuration(normalizedFullPath, provider);
+                if (hwDuration > 0.0)
+                    return hwDuration;
+            }
+            else if (provider!.TryNormalizeToRelativePath(normalizedFullPath, out string rel))
+            {
+                try
+                {
+                    using var stream = provider.OpenRead(rel);
+                    if (MuteAudioWaveformCache.TryDecodeRiffWav(stream, DateTime.UnixEpoch, out var wf) &&
+                        wf.DurationSeconds > 0.0)
+                    {
+                        return wf.DurationSeconds;
+                    }
+                }
+                catch
+                {
+                    // Ignore stream decode failure for non-WAV codecs in headless mode
+                }
+            }
+
+            return 0.0;
+        }
+
+        if (Waveforms.TryGetOrDecode(normalizedFullPath, _initialized, out var diskWf) && diskWf != null && diskWf.DurationSeconds > 0.0)
+        {
+            return diskWf.DurationSeconds;
+        }
 
         if (_initialized)
         {
-            try
+            return TryResolveHardwareAudioDuration(normalizedFullPath, provider);
+        }
+
+        return 0.0;
+    }
+
+    private double TryResolveHardwareAudioDuration(string normalizedFullPath, IMuteAssetProvider? provider)
+    {
+        try
+        {
+            var audio = GetOrLoadAudio(normalizedFullPath, provider);
+            if (!audio.Equals(default))
             {
-                var audio = GetOrLoadAudio(normalizedFullPath);
-                if (!audio.Equals(default))
+                long frames = audio.GetDuration();
+                if (frames > 0)
                 {
-                    long frames = audio.GetDuration();
-                    if (frames > 0)
-                    {
-                        long ms = audio.FramesToMS(frames);
-                        if (ms > 0)
-                            return ms / 1000.0;
-                    }
+                    long ms = audio.FramesToMS(frames);
+                    if (ms > 0)
+                        return ms / 1000.0;
                 }
             }
-            catch
-            {
-                // Ignore
-            }
+        }
+        catch
+        {
+            // Ignore
         }
 
         return 0.0;
@@ -463,12 +539,14 @@ public unsafe sealed class MuteAudioService : IDisposable
     {
         if (string.IsNullOrEmpty(_auditioningFilePath))
         {
+            _auditionProvider = null;
             _auditionPaused = false;
             _virtualAuditionPosSeconds = 0.0;
             return;
         }
 
         _auditioningFilePath = null;
+        _auditionProvider = null;
         _auditionPaused = false;
         _virtualAuditionPosSeconds = 0.0;
         _virtualAuditionDurationSeconds = 0.0;
@@ -487,15 +565,20 @@ public unsafe sealed class MuteAudioService : IDisposable
 
     public void SyncStageAudio(MuteProject project, string? desiredBgmKey, string? triggerSfxKey)
     {
+        var effectiveProvider = GetEffectiveProvider(project);
+
         if (!string.IsNullOrEmpty(_auditioningFilePath) &&
             (!string.IsNullOrEmpty(desiredBgmKey) || !string.IsNullOrEmpty(triggerSfxKey)))
         {
             StopAudition();
         }
 
-        if (!string.Equals(_currentBgmKey, desiredBgmKey, StringComparison.OrdinalIgnoreCase))
+        bool bgmChanged = !string.Equals(_currentBgmKey, desiredBgmKey, StringComparison.OrdinalIgnoreCase) ||
+                          (!string.IsNullOrEmpty(desiredBgmKey) && !ReferenceEquals(_currentBgmProvider, effectiveProvider));
+        if (bgmChanged)
         {
             _currentBgmKey = desiredBgmKey;
+            _currentBgmProvider = null;
             _currentBgmResolvedPath = null;
             IsBgmPlaying = false;
             BgmSwitchCount++;
@@ -513,63 +596,70 @@ public unsafe sealed class MuteAudioService : IDisposable
             }
 
             if (!string.IsNullOrEmpty(desiredBgmKey) &&
-                project.ResolvedAssetPaths.TryGetValue($"bgm.{desiredBgmKey}", out var bgmPath) &&
-                File.Exists(bgmPath))
+                project.ResolvedAssetPaths.TryGetValue($"bgm.{desiredBgmKey}", out var bgmPath))
             {
-                string normBgmPath = Path.GetFullPath(bgmPath);
-                _currentBgmResolvedPath = normBgmPath;
-                TryGetFileSignature(normBgmPath, out _currentBgmLastWriteUtc, out _currentBgmFileLength);
-
-                if (_initialized)
+                string normBgmPath = NormalizeAudioPath(bgmPath, effectiveProvider);
+                if (TryGetAudioSignature(normBgmPath, effectiveProvider, out var bgmWriteUtc, out var bgmLen))
                 {
-                    try
+                    _currentBgmProvider = effectiveProvider;
+                    _currentBgmResolvedPath = normBgmPath;
+                    _currentBgmLastWriteUtc = bgmWriteUtc;
+                    _currentBgmFileLength = bgmLen;
+
+                    if (_initialized)
                     {
-                        var audio = GetOrLoadAudio(normBgmPath);
-                        if (!audio.Equals(default))
+                        try
                         {
-                            _bgmTrack.SetAudio(audio);
-                            _bgmTrack.Play(0);
-                            LastEffectiveBgmLoops = 0;
-                            _bgmTrack.SetLoops(-1);
-                            LastEffectiveBgmLoops = -1;
-                            IsBgmPlaying = true;
+                            var audio = GetOrLoadAudio(normBgmPath, effectiveProvider);
+                            if (!audio.Equals(default))
+                            {
+                                _bgmTrack.SetAudio(audio);
+                                _bgmTrack.Play(0);
+                                LastEffectiveBgmLoops = 0;
+                                _bgmTrack.SetLoops(-1);
+                                LastEffectiveBgmLoops = -1;
+                                IsBgmPlaying = true;
+                            }
+                        }
+                        catch
+                        {
+                            IsBgmPlaying = false;
                         }
                     }
-                    catch
+                    else
                     {
-                        IsBgmPlaying = false;
+                        LastEffectiveBgmLoops = -1;
+                        IsBgmPlaying = true;
                     }
-                }
-                else
-                {
-                    LastEffectiveBgmLoops = -1;
-                    IsBgmPlaying = true;
                 }
             }
         }
 
         if (!string.IsNullOrEmpty(triggerSfxKey) &&
             EffectiveGain > 0.0001f &&
-            project.ResolvedAssetPaths.TryGetValue($"sfx.{triggerSfxKey}", out var sfxPath) &&
-            File.Exists(sfxPath))
+            project.ResolvedAssetPaths.TryGetValue($"sfx.{triggerSfxKey}", out var sfxPath))
         {
-            SfxPlayCount++;
-            LastPlayedSfxKey = triggerSfxKey;
-
-            if (_initialized)
+            string normSfxPath = NormalizeAudioPath(sfxPath, effectiveProvider);
+            if (TryGetAudioSignature(normSfxPath, effectiveProvider, out _, out _))
             {
-                try
+                SfxPlayCount++;
+                LastPlayedSfxKey = triggerSfxKey;
+
+                if (_initialized)
                 {
-                    var audio = GetOrLoadAudio(Path.GetFullPath(sfxPath));
-                    if (!audio.Equals(default))
+                    try
                     {
-                        _sfxTrack.SetAudio(audio);
-                        _sfxTrack.Play(0);
+                        var audio = GetOrLoadAudio(normSfxPath, effectiveProvider);
+                        if (!audio.Equals(default))
+                        {
+                            _sfxTrack.SetAudio(audio);
+                            _sfxTrack.Play(0);
+                        }
                     }
-                }
-                catch
-                {
-                    // Ignore SFX errors
+                    catch
+                    {
+                        // Ignore SFX errors
+                    }
                 }
             }
         }
@@ -577,18 +667,20 @@ public unsafe sealed class MuteAudioService : IDisposable
 
     public void PruneStaleCache(MuteProject project)
     {
+        var effectiveProvider = GetEffectiveProvider(project);
         Waveforms.PruneStale();
 
-        // 1. Check active Stage BGM: keep looping uninterrupted unless its resolved file was deleted, remapped, or modified on disk
+        // 1. Check active Stage BGM: keep looping uninterrupted unless its resolved file was deleted, remapped, modified, or switched archive provider
         if (!string.IsNullOrEmpty(_currentBgmKey))
         {
             bool bgmStillValid = false;
-            if (project.ResolvedAssetPaths.TryGetValue($"bgm.{_currentBgmKey}", out var mappedBgmPath) &&
+            if (ReferenceEquals(_currentBgmProvider, effectiveProvider) &&
+                project.ResolvedAssetPaths.TryGetValue($"bgm.{_currentBgmKey}", out var mappedBgmPath) &&
                 !string.IsNullOrEmpty(_currentBgmResolvedPath))
             {
-                string normMapped = Path.GetFullPath(mappedBgmPath);
+                string normMapped = NormalizeAudioPath(mappedBgmPath, effectiveProvider);
                 if (string.Equals(normMapped, _currentBgmResolvedPath, StringComparison.OrdinalIgnoreCase) &&
-                    TryGetFileSignature(normMapped, out var lw, out var fl) &&
+                    TryGetAudioSignature(normMapped, effectiveProvider, out var lw, out var fl) &&
                     lw == _currentBgmLastWriteUtc &&
                     fl == _currentBgmFileLength)
                 {
@@ -610,16 +702,18 @@ public unsafe sealed class MuteAudioService : IDisposable
                     }
                 }
                 _currentBgmKey = null;
+                _currentBgmProvider = null;
                 _currentBgmResolvedPath = null;
                 IsBgmPlaying = false;
                 LastEffectiveBgmLoops = 0;
             }
         }
 
-        // 2. Check active File Inspector / Directory Audition: keep looping uninterrupted unless its file was deleted or modified on disk
+        // 2. Check active File Inspector / Directory Audition: keep looping uninterrupted unless its file was deleted, modified, or switched provider
         if (!string.IsNullOrEmpty(_auditioningFilePath))
         {
-            if (!TryGetFileSignature(_auditioningFilePath, out var audLw, out var audFl) ||
+            if (!ReferenceEquals(_auditionProvider, effectiveProvider) ||
+                !TryGetAudioSignature(_auditioningFilePath, effectiveProvider, out var audLw, out var audFl) ||
                 audLw != _auditionLastWriteUtc ||
                 audFl != _auditionFileLength)
             {
@@ -635,14 +729,17 @@ public unsafe sealed class MuteAudioService : IDisposable
         foreach (var kv in _loadedAudio)
         {
             if ((!string.IsNullOrEmpty(_currentBgmResolvedPath) &&
+                 ReferenceEquals(kv.Value.Provider, _currentBgmProvider) &&
                  string.Equals(kv.Key, _currentBgmResolvedPath, StringComparison.OrdinalIgnoreCase)) ||
                 (!string.IsNullOrEmpty(_auditioningFilePath) &&
+                 ReferenceEquals(kv.Value.Provider, _auditionProvider) &&
                  string.Equals(kv.Key, _auditioningFilePath, StringComparison.OrdinalIgnoreCase)))
             {
                 continue;
             }
 
-            if (!TryGetFileSignature(kv.Key, out var lw, out var fl) ||
+            if (!ReferenceEquals(kv.Value.Provider, effectiveProvider) ||
+                !TryGetAudioSignature(kv.Key, effectiveProvider, out var lw, out var fl) ||
                 lw != kv.Value.LastWriteUtc ||
                 fl != kv.Value.FileLength)
             {
@@ -682,6 +779,7 @@ public unsafe sealed class MuteAudioService : IDisposable
     public void ClearCache()
     {
         _auditioningFilePath = null;
+        _auditionProvider = null;
         _auditionPaused = false;
         _virtualAuditionPosSeconds = 0.0;
         _virtualAuditionDurationSeconds = 0.0;
@@ -689,6 +787,7 @@ public unsafe sealed class MuteAudioService : IDisposable
         if (!_initialized)
         {
             _currentBgmKey = null;
+            _currentBgmProvider = null;
             _currentBgmResolvedPath = null;
             IsBgmPlaying = false;
             return;
@@ -718,8 +817,45 @@ public unsafe sealed class MuteAudioService : IDisposable
         }
         _loadedAudio.Clear();
         _currentBgmKey = null;
+        _currentBgmProvider = null;
         _currentBgmResolvedPath = null;
         IsBgmPlaying = false;
+    }
+
+    private IMuteAssetProvider? GetEffectiveProvider(MuteProject? project = null) =>
+        _assetProvider ?? (project?.AssetProvider is { } provider and not DiskMuteAssetProvider ? provider : null);
+
+    private static string NormalizeAudioPath(string path, IMuteAssetProvider? provider)
+    {
+        if (provider != null && provider.TryNormalizeToRelativePath(path, out string rel))
+            return provider.ResolveAssetPath(rel);
+
+        if (path.Contains("://", StringComparison.Ordinal))
+            return path;
+
+        return Path.GetFullPath(path);
+    }
+
+    private static bool TryGetAudioSignature(
+        string normalizedPath,
+        IMuteAssetProvider? provider,
+        out DateTime lastWriteUtc,
+        out long fileLength)
+    {
+        if (provider != null)
+        {
+            if (provider.TryNormalizeToRelativePath(normalizedPath, out string rel))
+                return provider.TryGetFileInfo(rel, out fileLength, out lastWriteUtc);
+
+            if (provider.IsReadOnlyArchive)
+            {
+                lastWriteUtc = DateTime.MinValue;
+                fileLength = -1;
+                return false;
+            }
+        }
+
+        return TryGetFileSignature(normalizedPath, out lastWriteUtc, out fileLength);
     }
 
     private static bool TryGetFileSignature(string fullPath, out DateTime lastWriteUtc, out long fileLength)
@@ -741,15 +877,20 @@ public unsafe sealed class MuteAudioService : IDisposable
         }
     }
 
-    private MixAudio GetOrLoadAudio(string fullPath)
+    private MixAudio GetOrLoadAudio(string path, IMuteAssetProvider? provider)
     {
-        string norm = Path.GetFullPath(fullPath);
-        bool exists = TryGetFileSignature(norm, out var lw, out var fl);
+        string norm = NormalizeAudioPath(path, provider);
+        bool exists = TryGetAudioSignature(norm, provider, out var lw, out var fl);
 
         if (_loadedAudio.TryGetValue(norm, out var existing))
         {
-            if (exists && existing.LastWriteUtc == lw && existing.FileLength == fl)
+            if (exists &&
+                ReferenceEquals(existing.Provider, provider) &&
+                existing.LastWriteUtc == lw &&
+                existing.FileLength == fl)
+            {
                 return existing.Audio;
+            }
 
             try
             {
@@ -762,9 +903,40 @@ public unsafe sealed class MuteAudioService : IDisposable
             _loadedAudio.Remove(norm);
         }
 
-        var loaded = _mixer.LoadAudio(norm, predecode: true);
-        _loadedAudio[norm] = new CachedAudioEntry(loaded, lw, fl);
+        MixAudio loaded;
+        if (provider is not null and not DiskMuteAssetProvider)
+        {
+            if (!provider.TryNormalizeToRelativePath(norm, out string rel))
+                return default;
+
+            byte[] audioBytes = provider.ReadAllBytes(rel);
+            loaded = LoadAudioFromMemory(audioBytes);
+        }
+        else
+        {
+            loaded = _mixer.LoadAudio(norm, predecode: true);
+        }
+
+        if (!loaded.Equals(default))
+            _loadedAudio[norm] = new CachedAudioEntry(loaded, lw, fl, provider);
         return loaded;
+    }
+
+    private MixAudio LoadAudioFromMemory(byte[] audioBytes)
+    {
+        if (audioBytes.Length == 0)
+            return default;
+
+        fixed (byte* ptr = audioBytes)
+        {
+            nint io = Sdl.PInvoke.IOFromConstMem(ptr, (nuint)audioBytes.Length);
+            if (io == IntPtr.Zero)
+                return default;
+
+            // predecode: true decodes the full PCM up-front before returning and closeio: true closes the SDL_IOStream,
+            // so unpinning audioBytes when the fixed block exits is completely memory-safe.
+            return _mixer.LoadAudioIO(io, predecode: true, closeio: true);
+        }
     }
 
     public void Dispose()

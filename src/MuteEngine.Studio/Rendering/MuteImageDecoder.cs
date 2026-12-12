@@ -169,36 +169,66 @@ public static unsafe class MuteImageDecoder
         return false;
     }
 
+    public static bool TryDecodeRgba32(Stream stream, out byte[] rgbaPixels, out int width, out int height)
+    {
+        if (TryDecodeImage(stream, out var decoded) && decoded.Frames.Length > 0)
+        {
+            rgbaPixels = decoded.Frames[0].Rgba;
+            width = decoded.Width;
+            height = decoded.Height;
+            return true;
+        }
+
+        rgbaPixels = [];
+        width = 0;
+        height = 0;
+        return false;
+    }
+
     public static bool TryDecodeImage(string fullPath, out MuteDecodedImage decoded)
     {
         decoded = null!;
-        if (!File.Exists(fullPath))
+        LastDecodeError = null;
+        if (string.IsNullOrWhiteSpace(fullPath) || !File.Exists(fullPath))
             return false;
 
-        return TryDecodeWithImageSharp(fullPath, out decoded);
+        try
+        {
+            using var fs = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            return TryDecodeImage(fs, out decoded);
+        }
+        catch (Exception ex)
+        {
+            LastDecodeError = $"{ex.GetType().Name}: {ex.Message}";
+            return false;
+        }
     }
 
-    public static string? LastDecodeError { get; private set; }
-
-    private static bool TryDecodeWithImageSharp(string fullPath, out MuteDecodedImage decoded)
+    public static bool TryDecodeImage(byte[]? imageBytes, out MuteDecodedImage decoded)
     {
         decoded = null!;
         LastDecodeError = null;
+        if (imageBytes == null || imageBytes.Length == 0)
+            return false;
+
+        using var ms = new MemoryStream(imageBytes, writable: false);
+        return TryDecodeImage(ms, out decoded);
+    }
+
+    public static bool TryDecodeImage(ReadOnlySpan<byte> imageBytes, out MuteDecodedImage decoded)
+    {
+        decoded = null!;
+        LastDecodeError = null;
+        if (imageBytes.IsEmpty)
+            return false;
+
         try
         {
             uint maxFrames = 1024u;
             try
             {
-                using var probeStream = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-                var info = Image.Identify(probeStream);
-                if (info is { Width: > 0, Height: > 0 })
-                {
-                    long frameBytes = (long)info.Width * info.Height * 4L;
-                    if (frameBytes > 0)
-                    {
-                        maxFrames = (uint)Math.Clamp(MaxAnimationDecodedBytes / frameBytes, 1L, 4096L);
-                    }
-                }
+                var info = Image.Identify(imageBytes);
+                maxFrames = ComputeMaxFramesForInfo(info);
             }
             catch
             {
@@ -206,62 +236,143 @@ public static unsafe class MuteImageDecoder
             }
 
             var options = new DecoderOptions { MaxFrames = maxFrames };
-
-            using var loadStream = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-            using var image = Image.Load<Rgba32>(options, loadStream);
-            int width = image.Width;
-            int height = image.Height;
-            int frameCount = image.Frames.Count;
-            if (width <= 0 || height <= 0 || frameCount <= 0)
-                return false;
-
-            if (frameCount == 1)
-            {
-                byte[] singleRgba = new byte[width * height * 4];
-                image.Frames.RootFrame.CopyPixelDataTo(singleRgba);
-                decoded = new MuteDecodedImage
-                {
-                    Width = width,
-                    Height = height,
-                    Frames = [new MuteAnimationFrame(singleRgba, 0)],
-                    CumulativeEndMs = [0],
-                    TotalDurationMs = 0
-                };
-                return true;
-            }
-
-            IImageFormat? format = image.Metadata.DecodedImageFormat;
-            var frames = new MuteAnimationFrame[frameCount];
-            var cumulativeEndMs = new int[frameCount];
-            long runningTotalMs = 0;
-
-            for (int i = 0; i < frameCount; i++)
-            {
-                var srcFrame = image.Frames[i];
-                byte[] rgba = new byte[width * height * 4];
-                srcFrame.CopyPixelDataTo(rgba);
-
-                int delayMs = ResolveFrameDelayMs(srcFrame.Metadata, format);
-                frames[i] = new MuteAnimationFrame(rgba, delayMs);
-                runningTotalMs = Math.Min(int.MaxValue, runningTotalMs + delayMs);
-                cumulativeEndMs[i] = (int)runningTotalMs;
-            }
-
-            decoded = new MuteDecodedImage
-            {
-                Width = width,
-                Height = height,
-                Frames = frames,
-                CumulativeEndMs = cumulativeEndMs,
-                TotalDurationMs = (int)runningTotalMs
-            };
-            return true;
+            using var image = Image.Load<Rgba32>(options, imageBytes);
+            return TryExtractDecodedImage(image, out decoded);
         }
         catch (Exception ex)
         {
             LastDecodeError = $"{ex.GetType().Name}: {ex.Message}";
             return false;
         }
+    }
+
+    public static bool TryDecodeImage(Stream? stream, out MuteDecodedImage decoded)
+    {
+        decoded = null!;
+        LastDecodeError = null;
+        if (stream == null || !stream.CanRead)
+            return false;
+
+        try
+        {
+            Stream decodeStream = stream;
+            MemoryStream? buffered = null;
+            try
+            {
+                if (!stream.CanSeek)
+                {
+                    buffered = new MemoryStream();
+                    stream.CopyTo(buffered);
+                    if (buffered.Length == 0)
+                        return false;
+                    buffered.Position = 0;
+                    decodeStream = buffered;
+                }
+
+                long startPosition = decodeStream.Position;
+                if (decodeStream.Length - startPosition <= 0)
+                    return false;
+
+                uint maxFrames = 1024u;
+                try
+                {
+                    var info = Image.Identify(decodeStream);
+                    maxFrames = ComputeMaxFramesForInfo(info);
+                }
+                catch
+                {
+                    // Non-fatal: proceed directly to Image.Load with conservative frame cap
+                }
+
+                decodeStream.Position = startPosition;
+                var options = new DecoderOptions { MaxFrames = maxFrames };
+
+                using var image = Image.Load<Rgba32>(options, decodeStream);
+                return TryExtractDecodedImage(image, out decoded);
+            }
+            finally
+            {
+                buffered?.Dispose();
+            }
+        }
+        catch (Exception ex)
+        {
+            LastDecodeError = $"{ex.GetType().Name}: {ex.Message}";
+            return false;
+        }
+    }
+
+    public static string? LastDecodeError { get; private set; }
+
+    private static uint ComputeMaxFramesForInfo(ImageInfo? info)
+    {
+        if (info is { Width: > 0, Height: > 0 })
+        {
+            long frameBytes = (long)info.Width * info.Height * 4L;
+            if (frameBytes > 0)
+            {
+                return (uint)Math.Clamp(MaxAnimationDecodedBytes / frameBytes, 1L, 4096L);
+            }
+        }
+        return 1024u;
+    }
+
+    private static bool TryExtractDecodedImage(Image<Rgba32> image, out MuteDecodedImage decoded)
+    {
+        decoded = null!;
+        int width = image.Width;
+        int height = image.Height;
+        int rawFrameCount = image.Frames.Count;
+        if (width <= 0 || height <= 0 || rawFrameCount <= 0)
+            return false;
+
+        long frameBytes = (long)width * height * 4L;
+        int maxAllowedFrames = frameBytes > 0
+            ? (int)Math.Clamp(MaxAnimationDecodedBytes / frameBytes, 1L, 4096L)
+            : 1;
+        int frameCount = Math.Min(rawFrameCount, maxAllowedFrames);
+
+        if (frameCount == 1)
+        {
+            byte[] singleRgba = new byte[width * height * 4];
+            image.Frames.RootFrame.CopyPixelDataTo(singleRgba);
+            decoded = new MuteDecodedImage
+            {
+                Width = width,
+                Height = height,
+                Frames = [new MuteAnimationFrame(singleRgba, 0)],
+                CumulativeEndMs = [0],
+                TotalDurationMs = 0
+            };
+            return true;
+        }
+
+        IImageFormat? format = image.Metadata.DecodedImageFormat;
+        var frames = new MuteAnimationFrame[frameCount];
+        var cumulativeEndMs = new int[frameCount];
+        long runningTotalMs = 0;
+
+        for (int i = 0; i < frameCount; i++)
+        {
+            var srcFrame = image.Frames[i];
+            byte[] rgba = new byte[width * height * 4];
+            srcFrame.CopyPixelDataTo(rgba);
+
+            int delayMs = ResolveFrameDelayMs(srcFrame.Metadata, format);
+            frames[i] = new MuteAnimationFrame(rgba, delayMs);
+            runningTotalMs = Math.Min(int.MaxValue, runningTotalMs + delayMs);
+            cumulativeEndMs[i] = (int)runningTotalMs;
+        }
+
+        decoded = new MuteDecodedImage
+        {
+            Width = width,
+            Height = height,
+            Frames = frames,
+            CumulativeEndMs = cumulativeEndMs,
+            TotalDurationMs = (int)runningTotalMs
+        };
+        return true;
     }
 
     private static int ResolveFrameDelayMs(SixLabors.ImageSharp.Metadata.ImageFrameMetadata frameMetadata, IImageFormat? format)

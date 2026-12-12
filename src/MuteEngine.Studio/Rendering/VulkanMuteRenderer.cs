@@ -8,6 +8,7 @@ using Brutal.Strings;
 using Brutal.VulkanApi;
 using Brutal.VulkanApi.Abstractions;
 using Brutal.VulkanApi.Vma;
+using MuteEngine.Core.Project;
 using static Brutal.VulkanApi.VkFormat;
 using static Brutal.VulkanApi.VkImageUsageFlags;
 
@@ -1147,6 +1148,8 @@ public unsafe sealed class VulkanMuteRenderer : IMuteRenderer, IMuteTextureCache
     public void InvalidateTexture(string fullPath) => _textureCache.InvalidateTexture(fullPath);
 
     public void PruneStaleFileTextures() => _textureCache.PruneStaleFileTextures();
+
+    public void SetAssetProvider(IMuteAssetProvider? assetProvider) => _textureCache.SetAssetProvider(assetProvider);
 
     public void ClearTextureCache() => _textureCache.ClearTextureCache();
 
