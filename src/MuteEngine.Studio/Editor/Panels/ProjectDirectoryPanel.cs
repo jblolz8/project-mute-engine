@@ -2,8 +2,8 @@ using Brutal.GlfwApi;
 using Brutal.ImGuiApi;
 using Brutal.Numerics;
 using MuteEngine.Core.Project;
-using MuteEngine.Studio.Audio;
-using MuteEngine.Studio.Rendering;
+using MuteEngine.Runtime.Audio;
+using MuteEngine.Runtime.Rendering;
 
 namespace MuteEngine.Studio.Editor.Panels;
 

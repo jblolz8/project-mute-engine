@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <AssemblyTitle>Mute Engine Runtime</AssemblyTitle>
+    <Description>Mute Engine - Shared Rendering, Audio, and Stage Presentation Runtime</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\MuteEngine.Core\MuteEngine.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Ahwoo.Brutal.Core" Version="2026.10.*" />
+    <PackageReference Include="Ahwoo.Brutal.Glfw" Version="2026.10.*" />
+    <PackageReference Include="Ahwoo.Brutal.Vulkan" Version="2026.10.*" />
+    <PackageReference Include="Ahwoo.Brutal.Vulkan.Abstractions" Version="2026.10.*" />
+    <PackageReference Include="Ahwoo.Brutal.Vulkan.Vma" Version="2026.10.*" />
+    <PackageReference Include="Ahwoo.Brutal.OpenGl" Version="2026.10.*" />
+    <PackageReference Include="Ahwoo.Brutal.ImGui" Version="2026.10.*" />
+    <PackageReference Include="Ahwoo.Brutal.ImGui.Abstractions" Version="2026.10.*" />
+    <PackageReference Include="Ahwoo.Brutal.ImGui.Backends" Version="2026.10.*" />
+    <PackageReference Include="Ahwoo.Brutal.ImGui.Extensions" Version="2026.10.*" />
+    <PackageReference Include="Ahwoo.Brutal.Sdl" Version="2026.10.*" />
+    <PackageReference Include="Ahwoo.Brutal.Sdl.Mixer" Version="2026.10.*" />
+    <PackageReference Include="SixLabors.ImageSharp" Version="3.1.12" />
+  </ItemGroup>
+</Project>

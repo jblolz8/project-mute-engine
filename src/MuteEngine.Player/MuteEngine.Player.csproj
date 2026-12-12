@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <AssemblyTitle>Mute Player</AssemblyTitle>
+    <Description>Mute Engine - Standalone Visual Novel Player</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\MuteEngine.Core\MuteEngine.Core.csproj" />
+    <ProjectReference Include="..\MuteEngine.Runtime\MuteEngine.Runtime.csproj" />
+  </ItemGroup>
+</Project>

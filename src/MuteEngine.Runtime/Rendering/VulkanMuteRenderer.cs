@@ -12,7 +12,7 @@ using MuteEngine.Core.Project;
 using static Brutal.VulkanApi.VkFormat;
 using static Brutal.VulkanApi.VkImageUsageFlags;
 
-namespace MuteEngine.Studio.Rendering;
+namespace MuteEngine.Runtime.Rendering;
 
 public unsafe sealed class VulkanMuteRenderer : IMuteRenderer, IMuteTextureCacheBackend<VulkanMuteRenderer.VulkanTextureHandle>
 {
@@ -87,9 +87,12 @@ public unsafe sealed class VulkanMuteRenderer : IMuteRenderer, IMuteTextureCache
     public ImFontPtr StageDialogueFont => _imguiHost.StageDialogueFont;
     public MuteFontFamily StageDialogueFonts => _imguiHost.StageDialogueFonts;
 
-    public VulkanMuteRenderer(GlfwWindow window)
+    private readonly byte[]? _customDialogueFontTtf;
+
+    public VulkanMuteRenderer(GlfwWindow window, byte[]? customDialogueFontTtf = null)
     {
         _window = window;
+        _customDialogueFontTtf = customDialogueFontTtf;
         _textureCache = new MuteRendererTextureCache<VulkanTextureHandle>(this);
         InitializeVulkan();
         CreateSwapchain();
@@ -319,7 +322,8 @@ public unsafe sealed class VulkanMuteRenderer : IMuteRenderer, IMuteTextureCache
                     SampleCount = VkSampleCountFlags._1Bit,
                     DescriptorPoolSize = 256
                 });
-            });
+            },
+            customDialogueFontTtf: _customDialogueFontTtf);
     }
 
     private void CreateStageOffscreenRenderPass()

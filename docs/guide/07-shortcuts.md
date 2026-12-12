@@ -9,7 +9,9 @@ Essential keyboard & mouse controls across Mute Studio.
 | `Ctrl+S` | Save project & all open tabs (`.mscript`, `project.mute.json`, `.muteignore`) |
 | `Space` / `Enter` / Click | Advance beat, finish typewriter, or confirm selected choice in **Play Live** |
 | `1`–`9` / `Up` / `Down` | Pick or navigate `input_choice` cards in **Play Live** |
-| `H` / `Scroll Up` | Toggle **Dialogue Backlog / History** overlay in **Play Live** |
+| `Scroll Up` / `PageUp` | **Rollback** to the previous played beat in **Play Live** |
+| `Scroll Down` | **Roll-Forward** through rolled-back beats in **Play Live** |
+| `H` | Toggle **Dialogue Backlog / History** overlay in **Play Live** |
 | `Hold Ctrl` | Fast-forward skip in **Play Live** (pauses automatically on `input_text` / `input_choice`) |
 | `Esc` | Close Backlog, or exit Fullscreen / **Play Live** (or close unpinned Guide) |
 

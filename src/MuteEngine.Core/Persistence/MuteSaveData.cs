@@ -317,33 +317,8 @@ internal sealed class MuteValueJsonConverter : JsonConverter<MuteValue>
     }
 }
 
-internal static class MutePersistenceJson
+public static class MutePersistenceFiles
 {
-    public static readonly JsonSerializerOptions Options = CreateOptions();
-
-    private static readonly HashSet<string> ReservedWindowsNames = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "CON", "PRN", "AUX", "NUL",
-        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
-        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"
-    };
-
-    private static JsonSerializerOptions CreateOptions()
-    {
-        var opts = new JsonSerializerOptions
-        {
-            WriteIndented = true,
-            PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-            PropertyNameCaseInsensitive = true
-        };
-        opts.Converters.Add(new MuteValueJsonConverter());
-        opts.Converters.Add(new JsonStringEnumConverter(JsonNamingPolicy.CamelCase));
-        return opts;
-    }
-
-    public static bool IsReservedWindowsDeviceName(string name) =>
-        ReservedWindowsNames.Contains(name);
-
     public static void WriteTextAtomic(string targetPath, string content)
     {
         string? dir = Path.GetDirectoryName(targetPath);
@@ -385,4 +360,38 @@ internal static class MutePersistenceJson
             // Ignore backup write errors
         }
     }
+}
+
+internal static class MutePersistenceJson
+{
+    public static readonly JsonSerializerOptions Options = CreateOptions();
+
+    private static readonly HashSet<string> ReservedWindowsNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "CON", "PRN", "AUX", "NUL",
+        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"
+    };
+
+    private static JsonSerializerOptions CreateOptions()
+    {
+        var opts = new JsonSerializerOptions
+        {
+            WriteIndented = true,
+            PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+            PropertyNameCaseInsensitive = true
+        };
+        opts.Converters.Add(new MuteValueJsonConverter());
+        opts.Converters.Add(new JsonStringEnumConverter(JsonNamingPolicy.CamelCase));
+        return opts;
+    }
+
+    public static bool IsReservedWindowsDeviceName(string name) =>
+        ReservedWindowsNames.Contains(name);
+
+    public static void WriteTextAtomic(string targetPath, string content) =>
+        MutePersistenceFiles.WriteTextAtomic(targetPath, content);
+
+    public static void TryBackupCorruptFile(string filePath) =>
+        MutePersistenceFiles.TryBackupCorruptFile(filePath);
 }

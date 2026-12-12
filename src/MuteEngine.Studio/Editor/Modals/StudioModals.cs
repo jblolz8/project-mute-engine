@@ -2,7 +2,7 @@ using Brutal.ImGuiApi;
 using Brutal.Numerics;
 using MuteEngine.Core.Packaging;
 using MuteEngine.Core.Project;
-using MuteEngine.Studio.Rendering;
+using MuteEngine.Runtime.Rendering;
 using MuteEngine.Studio.Settings;
 
 namespace MuteEngine.Studio.Editor.Modals;

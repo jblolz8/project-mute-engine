@@ -1,5 +1,6 @@
 using Brutal.Numerics;
 using MuteEngine.Core.Scripting;
+using MuteEngine.Runtime.Stage;
 
 namespace MuteEngine.Studio.Editor;
 
@@ -55,15 +56,15 @@ public static class MuteStudioTheme
     public static uint LivePlayLineAccentColor => PackCol(92, 232, 162, 255);
     public static uint LivePlayGutterNumberColor => PackCol(110, 245, 175, 255);
 
-    // Formalized Stage Dialogue Box & Nameplate Style Colors
-    public static uint StageDialogueBoxBgColor => PackCol(14, 16, 22, 232);
-    public static uint StageDialogueBoxBorderColor => PackCol(120, 132, 155, 210);
-    public static uint StageDialogueBoxTopAccentColor => PackCol(86, 175, 255, 220);
-    public static uint StageDialogueTextColor => PackCol(242, 244, 248, 255);
-    public static uint StageNameplateBgColor => PackCol(24, 28, 38, 245);
-    public static uint StageNameplateBorderColor => PackCol(135, 150, 180, 225);
-    public static uint StageNameplateAccentColor => PackCol(235, 195, 95, 255);
-    public static uint StageNameplateTextColor => PackCol(250, 225, 155, 255);
+    // Formalized Stage Dialogue Box & Nameplate Style Colors (single source of truth in MuteStageTheme)
+    public static uint StageDialogueBoxBgColor => MuteStageTheme.StageDialogueBoxBgColor;
+    public static uint StageDialogueBoxBorderColor => MuteStageTheme.StageDialogueBoxBorderColor;
+    public static uint StageDialogueBoxTopAccentColor => MuteStageTheme.StageDialogueBoxTopAccentColor;
+    public static uint StageDialogueTextColor => MuteStageTheme.StageDialogueTextColor;
+    public static uint StageNameplateBgColor => MuteStageTheme.StageNameplateBgColor;
+    public static uint StageNameplateBorderColor => MuteStageTheme.StageNameplateBorderColor;
+    public static uint StageNameplateAccentColor => MuteStageTheme.StageNameplateAccentColor;
+    public static uint StageNameplateTextColor => MuteStageTheme.StageNameplateTextColor;
 
     public static uint GetColorForCompletionKind(MuteCompletionKind kind) => kind switch
     {
@@ -81,7 +82,7 @@ public static class MuteStudioTheme
     };
 
     public static uint PackCol(byte r, byte g, byte b, byte a) =>
-        (uint)(r | (g << 8) | (b << 16) | (a << 24));
+        MuteStageTheme.PackCol(r, g, b, a);
 
     public static uint GetColorForToken(in MuteToken tok, MuteParsedScript parsed)
     {

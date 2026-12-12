@@ -15,6 +15,11 @@ public static class MuteAssetTypes
         ".ogg", ".mp3", ".wav", ".flac"
     };
 
+    private static readonly HashSet<string> FontExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".ttf", ".otf"
+    };
+
     public static bool IsScriptFile(string pathOrFileName) =>
         string.Equals(Path.GetExtension(pathOrFileName), ScriptExtension, StringComparison.OrdinalIgnoreCase);
 
@@ -26,4 +31,7 @@ public static class MuteAssetTypes
 
     public static bool IsAudioFile(string pathOrFileName) =>
         AudioExtensions.Contains(Path.GetExtension(pathOrFileName));
+
+    public static bool IsFontFile(string pathOrFileName) =>
+        FontExtensions.Contains(Path.GetExtension(pathOrFileName));
 }

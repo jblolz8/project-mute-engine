@@ -3,8 +3,8 @@ using Brutal.Numerics;
 using MuteEngine.Core.Art;
 using MuteEngine.Core.Project;
 using MuteEngine.Core.Scripting;
-using MuteEngine.Studio.Audio;
-using MuteEngine.Studio.Rendering;
+using MuteEngine.Runtime.Audio;
+using MuteEngine.Runtime.Rendering;
 
 namespace MuteEngine.Studio.Editor.Panels;
 

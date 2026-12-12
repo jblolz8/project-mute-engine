@@ -6,7 +6,7 @@ using Brutal.Numerics;
 using Brutal.OpenGlApi;
 using MuteEngine.Core.Project;
 
-namespace MuteEngine.Studio.Rendering;
+namespace MuteEngine.Runtime.Rendering;
 
 public unsafe sealed class OpenGlMuteRenderer : IMuteRenderer, IMuteTextureCacheBackend<GlTexture>
 {
@@ -28,7 +28,7 @@ public unsafe sealed class OpenGlMuteRenderer : IMuteRenderer, IMuteTextureCache
     public ImFontPtr StageDialogueFont => _imguiHost.StageDialogueFont;
     public MuteFontFamily StageDialogueFonts => _imguiHost.StageDialogueFonts;
 
-    public OpenGlMuteRenderer(GlfwWindow window)
+    public OpenGlMuteRenderer(GlfwWindow window, byte[]? customDialogueFontTtf = null)
     {
         _window = window;
         _textureCache = new MuteRendererTextureCache<GlTexture>(this);
@@ -45,7 +45,8 @@ public unsafe sealed class OpenGlMuteRenderer : IMuteRenderer, IMuteTextureCache
             {
                 _imguiGlfwBackend = new GlfwBackend(_window, GlfwBackend.ClientApi.OpenGL);
                 _imguiOpenGlBackend = new OpenGlBackend();
-            });
+            },
+            customDialogueFontTtf: customDialogueFontTtf);
 
         OpenGl.ClearColor(float4.Rgb(0.10f, 0.11f, 0.13f));
     }

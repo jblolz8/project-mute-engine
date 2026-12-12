@@ -1,4 +1,4 @@
-namespace MuteEngine.Studio.Rendering;
+namespace MuteEngine.Runtime.Rendering;
 
 using Brutal.ImGuiApi;
 using MuteEngine.Core.Project;

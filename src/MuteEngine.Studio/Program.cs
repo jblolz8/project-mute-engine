@@ -8,9 +8,9 @@ using MuteEngine.Core.Packaging;
 using MuteEngine.Core.Project;
 using MuteEngine.Core.Scripting;
 using MuteEngine.Studio.Assets;
-using MuteEngine.Studio.Audio;
+using MuteEngine.Runtime.Audio;
 using MuteEngine.Studio.Editor;
-using MuteEngine.Studio.Rendering;
+using MuteEngine.Runtime.Rendering;
 
 namespace MuteEngine.Studio;
 
@@ -167,56 +167,13 @@ public static unsafe class Program
 
         try
         {
-            bool useVulkan = !forceOpenGl && Glfw.VulkanSupported();
-            if (useVulkan)
-            {
-                try
-                {
-                    _ = Vulkan.GetInstanceProcAddr;
-                    Glfw.WindowHint(GlfwWindowHint.ClientApi, Glfw.Constants.GLFW_NO_API);
-                    Glfw.WindowHint(GlfwWindowHint.Resizable, Glfw.Constants.GLFW_TRUE);
-
-                    window = Glfw.CreateWindow(new GlfwWindow.CreateInfo
-                    {
-                        Title = "Mute Engine - Visual Novel Studio (Vulkan)",
-                        Size = new int2(1480, 860)
-                    });
-                    TryApplyWindowIcon(window);
-
-                    renderer = new VulkanMuteRenderer(window);
-                }
-                catch (Exception ex)
-                {
-                    Console.WriteLine($"[MuteEngine] Vulkan initialization failed ({ex.Message}); falling back to OpenGL...");
-                    renderer?.Dispose();
-                    window?.Dispose();
-                    renderer = null;
-                    window = null;
-                    useVulkan = false;
-                }
-            }
-
-            if (!useVulkan || renderer == null || window == null)
-            {
-                Glfw.DefaultWindowHints();
-                Glfw.WindowHint(GlfwWindowHint.ClientApi, Glfw.Constants.GLFW_OPENGL_API);
-                Glfw.WindowHint(GlfwWindowHint.ContextVersionMajor, 4);
-                Glfw.WindowHint(GlfwWindowHint.ContextVersionMinor, 1);
-                Glfw.WindowHint(GlfwWindowHint.OpenGlProfile, Glfw.Constants.GLFW_OPENGL_CORE_PROFILE);
-                Glfw.WindowHint(GlfwWindowHint.Resizable, Glfw.Constants.GLFW_TRUE);
-
-                if (Platform.IsMacOS)
-                    Glfw.WindowHint(GlfwWindowHint.OpenGlForwardCompat, 1);
-
-                window = Glfw.CreateWindow(new GlfwWindow.CreateInfo
-                {
-                    Title = "Mute Engine - Visual Novel Studio (OpenGL)",
-                    Size = new int2(1480, 860)
-                });
-                TryApplyWindowIcon(window);
-
-                renderer = new OpenGlMuteRenderer(window);
-            }
+            (window, renderer) = MuteWindowFactory.CreateWindowAndRenderer(
+                windowTitleBase: "Mute Engine - Visual Novel Studio",
+                initialSize: new int2(1480, 860),
+                forceOpenGl: forceOpenGl,
+                appendBackendToTitle: true,
+                customDialogueFontTtf: null,
+                onWindowCreated: TryApplyWindowIcon);
 
             using var studioApp = new MuteStudioApp(
                 window,
@@ -468,34 +425,13 @@ public static unsafe class Program
 
     private static void TryApplyWindowIcon(GlfwWindow window)
     {
-        try
+        string iconPath = Path.Combine(AppContext.BaseDirectory, "assets", "icon_app.webp");
+        if (!File.Exists(iconPath))
         {
-            string iconPath = Path.Combine(AppContext.BaseDirectory, "assets", "icon_app.webp");
-            if (!File.Exists(iconPath))
-            {
-                iconPath = Path.Combine(FindRepositoryRoot(), "assets", "icon_app.webp");
-            }
+            iconPath = Path.Combine(FindRepositoryRoot(), "assets", "icon_app.webp");
+        }
 
-            if (File.Exists(iconPath) &&
-                MuteImageDecoder.TryDecodeRgba32(iconPath, out byte[] rgbaPixels, out int width, out int height) &&
-                width > 0 && height > 0 && rgbaPixels.Length >= width * height * 4)
-            {
-                fixed (byte* pPixels = rgbaPixels)
-                {
-                    var img = new GlfwImage
-                    {
-                        Width = width,
-                        Height = height,
-                        Pixels = pPixels
-                    };
-                    Glfw.PInvoke.SetWindowIcon(window, 1, &img);
-                }
-            }
-        }
-        catch
-        {
-            // Ignore window icon errors on headless or unsupported platforms
-        }
+        MuteWindowFactory.TryApplyWindowIconFromFile(window, iconPath);
     }
 
     private static string FindRepositoryRoot()

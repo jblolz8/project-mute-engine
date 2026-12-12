@@ -1,6 +1,6 @@
 using Brutal.ImGuiApi;
 using Brutal.Numerics;
-using MuteEngine.Studio.Rendering;
+using MuteEngine.Runtime.Rendering;
 using SixLabors.ImageSharp;
 using SixLabors.ImageSharp.PixelFormats;
 

@@ -5,11 +5,12 @@ using MuteEngine.Core.Art;
 using MuteEngine.Core.Packaging;
 using MuteEngine.Core.Project;
 using MuteEngine.Studio.Assets;
-using MuteEngine.Studio.Audio;
+using MuteEngine.Runtime.Audio;
 using MuteEngine.Studio.Editor;
 using MuteEngine.Studio.Editor.Modals;
 using MuteEngine.Studio.Editor.Panels.ArtStudio;
 using MuteEngine.Studio.Input;
+using MuteEngine.Runtime.Rendering;
 using MuteEngine.Studio.Rendering;
 using MuteEngine.Studio.Settings;
 

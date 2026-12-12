@@ -5,7 +5,7 @@ using SixLabors.ImageSharp.Formats.Png;
 using SixLabors.ImageSharp.Formats.Webp;
 using SixLabors.ImageSharp.PixelFormats;
 
-namespace MuteEngine.Studio.Rendering;
+namespace MuteEngine.Runtime.Rendering;
 
 public readonly record struct MuteMipLevel(byte[] Rgba, int Width, int Height);
 

@@ -16,7 +16,20 @@ public static class MuteConfigValidator
         "entryScript",
         "entryStoryline",
         "archivePassphrase",
-        "artExportFormat"
+        "artExportFormat",
+        "player"
+    };
+
+    private static readonly HashSet<string> KnownPlayerThemeProperties = new(StringComparer.Ordinal)
+    {
+        "titleBackground",
+        "titleBgm",
+        "dialogueFont",
+        "dialogueBoxBgHex",
+        "dialogueBoxBorderHex",
+        "accentHex",
+        "nameplateTextHex",
+        "windowIcon"
     };
 
     public static MuteParsedScript ParseAndValidateProjectJson(
@@ -50,7 +63,7 @@ public static class MuteConfigValidator
             return result;
         }
 
-        var propLocations = CollectJsonTopLevelPropertyLocations(lines);
+        var propLocations = CollectJsonObjectPropertyLocations(lines, startLine: 0, stopAfterClosingObject: false);
 
         JsonDocument doc;
         try
@@ -260,6 +273,10 @@ public static class MuteConfigValidator
                                 "Property \"artExportFormat\" must be \"Png\" or \"Webp\"."));
                         }
                         break;
+
+                    case "player":
+                        ValidatePlayerThemeObject(prop.Value, lines, pLine, pValCol, filePath, project, result.Diagnostics);
+                        break;
                 }
             }
 
@@ -287,6 +304,150 @@ public static class MuteConfigValidator
         }
 
         return result;
+    }
+
+    private static void ValidatePlayerThemeObject(
+        JsonElement playerElement,
+        IReadOnlyList<string> lines,
+        int parentLine,
+        int parentValCol,
+        string filePath,
+        MuteProject? project,
+        List<MuteDiagnostic> diagnostics)
+    {
+        if (playerElement.ValueKind == JsonValueKind.Null)
+            return;
+
+        if (playerElement.ValueKind != JsonValueKind.Object)
+        {
+            diagnostics.Add(new MuteDiagnostic(
+                MuteDiagnosticSeverity.Error,
+                filePath,
+                parentLine,
+                parentValCol,
+                "CFG004",
+                "Property \"player\" must be a JSON object '{ ... }' or null."));
+            return;
+        }
+
+        var nestedLocations = CollectJsonObjectPropertyLocations(lines, parentLine, stopAfterClosingObject: true);
+
+        foreach (var prop in playerElement.EnumerateObject())
+        {
+            var (nLine, nKeyCol, nValCol) = nestedLocations.TryGetValue(prop.Name, out var loc)
+                ? loc
+                : (parentLine, parentValCol, parentValCol);
+
+            if (!KnownPlayerThemeProperties.Contains(prop.Name))
+            {
+                string hint = KnownPlayerThemeProperties.FirstOrDefault(k => string.Equals(k, prop.Name, StringComparison.OrdinalIgnoreCase)) is { } caseMatch
+                    ? $" Did you mean \"{caseMatch}\" (camelCase)?"
+                    : string.Empty;
+
+                diagnostics.Add(new MuteDiagnostic(
+                    MuteDiagnosticSeverity.Warning,
+                    filePath,
+                    nLine,
+                    nKeyCol,
+                    "CFG003",
+                    $"Unknown property \"{prop.Name}\" in project.mute.json \"player\" object.{hint}"));
+                continue;
+            }
+
+            if (prop.Value.ValueKind == JsonValueKind.Null)
+                continue;
+
+            if (prop.Value.ValueKind != JsonValueKind.String)
+            {
+                diagnostics.Add(new MuteDiagnostic(
+                    MuteDiagnosticSeverity.Error,
+                    filePath,
+                    nLine,
+                    nValCol,
+                    "CFG004",
+                    $"Property \"player.{prop.Name}\" must be a string or null."));
+                continue;
+            }
+
+            string val = (prop.Value.GetString() ?? string.Empty).Trim();
+            if (string.IsNullOrEmpty(val))
+                continue;
+
+            switch (prop.Name)
+            {
+                case "dialogueBoxBgHex":
+                case "dialogueBoxBorderHex":
+                case "accentHex":
+                case "nameplateTextHex":
+                    if (!MutePlayerThemeSettings.TryParseHexColor(val, out _, out _, out _, out _))
+                    {
+                        diagnostics.Add(new MuteDiagnostic(
+                            MuteDiagnosticSeverity.Error,
+                            filePath,
+                            nLine,
+                            nValCol,
+                            "CFG012",
+                            $"Property \"player.{prop.Name}\" (\"{val}\") is not a valid hex color (expected #RGB, #RGBA, #RRGGBB, or #RRGGBBAA)."));
+                    }
+                    break;
+
+                case "titleBackground":
+                    if (project != null &&
+                        !MutePlayerThemeSettings.TryResolveTitleBackgroundPath(project, val, out _))
+                    {
+                        diagnostics.Add(new MuteDiagnostic(
+                            MuteDiagnosticSeverity.Warning,
+                            filePath,
+                            nLine,
+                            nValCol,
+                            "CFG013",
+                            $"Player theme \"titleBackground\" asset \"{val}\" was not found as a valid image in assets/bg/ or assets/ui/."));
+                    }
+                    break;
+
+                case "titleBgm":
+                    if (project != null &&
+                        !MutePlayerThemeSettings.TryResolveTitleBgmKey(project, val, out _))
+                    {
+                        diagnostics.Add(new MuteDiagnostic(
+                            MuteDiagnosticSeverity.Warning,
+                            filePath,
+                            nLine,
+                            nValCol,
+                            "CFG013",
+                            $"Player theme \"titleBgm\" asset \"{val}\" was not found in assets/bgm/."));
+                    }
+                    break;
+
+                case "dialogueFont":
+                    if (project != null &&
+                        !MutePlayerThemeSettings.TryResolveDialogueFontPath(project, val, out _))
+                    {
+                        diagnostics.Add(new MuteDiagnostic(
+                            MuteDiagnosticSeverity.Warning,
+                            filePath,
+                            nLine,
+                            nValCol,
+                            "CFG013",
+                            $"Player theme \"dialogueFont\" asset \"{val}\" was not found as a valid .ttf/.otf font in assets/fonts/."));
+                    }
+                    break;
+
+                case "windowIcon":
+                    if (project != null &&
+                        !MutePlayerThemeSettings.TryResolveWindowIconPath(project, val, out _))
+                    {
+                        diagnostics.Add(new MuteDiagnostic(
+                            MuteDiagnosticSeverity.Warning,
+                            filePath,
+                            nLine,
+                            nValCol,
+                            "CFG013",
+                            $"Player theme \"windowIcon\" asset \"{val}\" was not found as a valid image in assets/ui/."));
+                    }
+                    break;
+            }
+        }
     }
 
     private static void ValidateEntryScriptValue(
@@ -814,12 +975,16 @@ public static class MuteConfigValidator
         return tokens;
     }
 
-    private static Dictionary<string, (int Line, int KeyCol, int ValCol)> CollectJsonTopLevelPropertyLocations(IReadOnlyList<string> lines)
+    private static Dictionary<string, (int Line, int KeyCol, int ValCol)> CollectJsonObjectPropertyLocations(
+        IReadOnlyList<string> lines,
+        int startLine,
+        bool stopAfterClosingObject)
     {
         var map = new Dictionary<string, (int Line, int KeyCol, int ValCol)>(StringComparer.Ordinal);
+        bool enteredObject = false;
         int braceDepth = 0;
 
-        for (int lineIdx = 0; lineIdx < lines.Count; lineIdx++)
+        for (int lineIdx = Math.Max(0, startLine); lineIdx < lines.Count; lineIdx++)
         {
             string line = lines[lineIdx] ?? string.Empty;
             for (int i = 0; i < line.Length; i++)
@@ -827,6 +992,7 @@ public static class MuteConfigValidator
                 char c = line[i];
                 if (c == '{')
                 {
+                    enteredObject = true;
                     braceDepth++;
                     continue;
                 }
@@ -834,6 +1000,8 @@ public static class MuteConfigValidator
                 {
                     if (braceDepth > 0)
                         braceDepth--;
+                    if (stopAfterClosingObject && enteredObject && braceDepth == 0)
+                        return map;
                     continue;
                 }
 
@@ -856,7 +1024,7 @@ public static class MuteConfigValidator
                         i++;
                     }
 
-                    if (braceDepth == 1)
+                    if (enteredObject && braceDepth == 1)
                     {
                         int afterQuote = i + 1;
                         while (afterQuote < line.Length && char.IsWhiteSpace(line[afterQuote]))

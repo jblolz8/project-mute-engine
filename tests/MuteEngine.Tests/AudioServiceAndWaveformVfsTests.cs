@@ -2,7 +2,7 @@ using System.Buffers.Binary;
 using MuteEngine.Core.Packaging;
 using MuteEngine.Core.Project;
 using MuteEngine.Studio.Assets;
-using MuteEngine.Studio.Audio;
+using MuteEngine.Runtime.Audio;
 
 namespace MuteEngine.Tests;
 

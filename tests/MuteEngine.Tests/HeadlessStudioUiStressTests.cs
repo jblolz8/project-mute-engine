@@ -4,10 +4,10 @@ using Brutal.Numerics;
 using MuteEngine.Core.Project;
 using MuteEngine.Core.Scripting;
 using MuteEngine.Studio.Assets;
-using MuteEngine.Studio.Audio;
+using MuteEngine.Runtime.Audio;
 using MuteEngine.Studio.Editor;
 using MuteEngine.Studio.Editor.Panels;
-using MuteEngine.Studio.Rendering;
+using MuteEngine.Runtime.Rendering;
 using MuteEngine.Studio.Settings;
 
 namespace MuteEngine.Tests;

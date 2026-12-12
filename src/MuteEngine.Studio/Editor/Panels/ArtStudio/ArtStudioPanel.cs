@@ -4,6 +4,7 @@ using Brutal.Numerics;
 using MuteEngine.Core.Art;
 using MuteEngine.Core.Project;
 using MuteEngine.Studio.Input;
+using MuteEngine.Runtime.Rendering;
 using MuteEngine.Studio.Rendering;
 using MuteEngine.Studio.Settings;
 

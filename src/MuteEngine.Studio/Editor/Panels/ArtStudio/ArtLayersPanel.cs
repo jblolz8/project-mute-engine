@@ -1,7 +1,7 @@
 using Brutal.ImGuiApi;
 using Brutal.Numerics;
 using MuteEngine.Core.Art;
-using MuteEngine.Studio.Rendering;
+using MuteEngine.Runtime.Rendering;
 
 namespace MuteEngine.Studio.Editor.Panels.ArtStudio;
 

@@ -2,7 +2,7 @@ using System.Buffers.Binary;
 using Brutal.SdlApi;
 using Brutal.SdlApi.Mixer;
 
-namespace MuteEngine.Studio.Audio;
+namespace MuteEngine.Runtime.Audio;
 
 public sealed class MuteAudioWaveformData
 {

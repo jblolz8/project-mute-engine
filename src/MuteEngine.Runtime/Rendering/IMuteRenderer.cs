@@ -2,7 +2,7 @@ using Brutal.ImGuiApi;
 using Brutal.Numerics;
 using MuteEngine.Core.Project;
 
-namespace MuteEngine.Studio.Rendering;
+namespace MuteEngine.Runtime.Rendering;
 
 public readonly record struct MuteGpuTexture(
     ImTextureRef TextureRef,

@@ -8,12 +8,12 @@ using Brutal.Strings;
 using MuteEngine.Core.Project;
 using MuteEngine.Core.Scripting;
 using MuteEngine.Studio.Assets;
-using MuteEngine.Studio.Audio;
+using MuteEngine.Runtime.Audio;
 using MuteEngine.Studio.Editor.Modals;
 using MuteEngine.Studio.Editor.Panels;
 using MuteEngine.Studio.Editor.Panels.ArtStudio;
 using MuteEngine.Studio.Input;
-using MuteEngine.Studio.Rendering;
+using MuteEngine.Runtime.Rendering;
 using MuteEngine.Studio.Settings;
 
 namespace MuteEngine.Studio.Editor;
@@ -554,6 +554,36 @@ public unsafe sealed class MuteStudioApp : IDisposable
         _livePlayer.AdvanceOrSkip();
         SyncEditorCursorToLiveLine();
         SyncLivePlayerAudio();
+    }
+
+    public bool HandlePlayLiveRollback()
+    {
+        if (!_isPlayLive || !_livePlayer.IsActive || _stagePreviewPanel.IsBacklogOpen)
+            return false;
+
+        if (_livePlayer.TryRollback())
+        {
+            SyncEditorCursorToLiveLine();
+            SyncLivePlayerAudio();
+            return true;
+        }
+
+        return false;
+    }
+
+    public bool HandlePlayLiveRollForward()
+    {
+        if (!_isPlayLive || !_livePlayer.IsActive || _stagePreviewPanel.IsBacklogOpen)
+            return false;
+
+        if (_livePlayer.TryRollForward())
+        {
+            SyncEditorCursorToLiveLine();
+            SyncLivePlayerAudio();
+            return true;
+        }
+
+        return false;
     }
 
     public bool SubmitLiveTextInput(string? rawInput)
@@ -1858,7 +1888,9 @@ public unsafe sealed class MuteStudioApp : IDisposable
                 _renderer,
                 HandleStageCanvasClick,
                 raw => SubmitLiveTextInput(raw),
-                idx => SubmitLiveChoiceInput(idx));
+                idx => SubmitLiveChoiceInput(idx),
+                () => HandlePlayLiveRollback(),
+                () => HandlePlayLiveRollForward());
             return;
         }
 
@@ -1915,7 +1947,9 @@ public unsafe sealed class MuteStudioApp : IDisposable
                 HandleStageCanvasClick,
                 PersistAudioSettings,
                 raw => SubmitLiveTextInput(raw),
-                idx => SubmitLiveChoiceInput(idx));
+                idx => SubmitLiveChoiceInput(idx),
+                () => HandlePlayLiveRollback(),
+                () => HandlePlayLiveRollForward());
         }
         else if (_activeWorkspaceTab == MuteWorkspaceTab.ArtStudio)
         {
@@ -2059,7 +2093,9 @@ public unsafe sealed class MuteStudioApp : IDisposable
                 HandleStageCanvasClick,
                 PersistAudioSettings,
                 raw => SubmitLiveTextInput(raw),
-                idx => SubmitLiveChoiceInput(idx));
+                idx => SubmitLiveChoiceInput(idx),
+                () => HandlePlayLiveRollback(),
+                () => HandlePlayLiveRollForward());
 
             // 5. Left Panel, Middle Side: Project Directory
             _projectDirectoryPanel.Draw(
@@ -2685,6 +2721,27 @@ public unsafe sealed class MuteStudioApp : IDisposable
                     continue;
                 }
 
+                if (_isPlayLive && !_editorHasFocus && !anyPopupOpen && !imguiWantsText &&
+                    !ev.IsRepeat && !ctrl && ev.Key == GlfwKey.H)
+                {
+                    _stagePreviewPanel.IsBacklogOpen = !_stagePreviewPanel.IsBacklogOpen;
+                    continue;
+                }
+
+                if (_isPlayLive && !_editorHasFocus && !anyPopupOpen && !imguiWantsText &&
+                    !_stagePreviewPanel.IsBacklogOpen && !ctrl && ev.Key == GlfwKey.PageUp)
+                {
+                    HandlePlayLiveRollback();
+                    continue;
+                }
+
+                if (_isPlayLive && !_editorHasFocus && !anyPopupOpen && !imguiWantsText &&
+                    !_stagePreviewPanel.IsBacklogOpen && !ctrl && ev.Key == GlfwKey.PageDown)
+                {
+                    HandlePlayLiveRollForward();
+                    continue;
+                }
+
                 if (_isPlayLive && _livePlayer.WaitingForTextInput && !_editorHasFocus && !anyPopupOpen && !imguiWantsText)
                 {
                     if (ev.Key == GlfwKey.Backspace)
@@ -2701,13 +2758,6 @@ public unsafe sealed class MuteStudioApp : IDisposable
                         continue;
                     }
 
-                    continue;
-                }
-
-                if (_isPlayLive && !_editorHasFocus && !anyPopupOpen && !imguiWantsText &&
-                    !ev.IsRepeat && !ctrl && ev.Key == GlfwKey.H)
-                {
-                    _stagePreviewPanel.IsBacklogOpen = !_stagePreviewPanel.IsBacklogOpen;
                     continue;
                 }
 

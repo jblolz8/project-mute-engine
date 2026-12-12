@@ -6,7 +6,9 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\MuteEngine.Core\MuteEngine.Core.csproj" />
+    <ProjectReference Include="..\..\src\MuteEngine.Runtime\MuteEngine.Runtime.csproj" />
     <ProjectReference Include="..\..\src\MuteEngine.Studio\MuteEngine.Studio.csproj" />
+    <ProjectReference Include="..\..\src\MuteEngine.Player\MuteEngine.Player.csproj" />
   </ItemGroup>
 
   <ItemGroup>

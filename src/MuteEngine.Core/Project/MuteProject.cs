@@ -25,6 +25,206 @@ public static class MuteArtExportFormatExtensions
     };
 }
 
+public sealed class MutePlayerThemeSettings
+{
+    public string? TitleBackground { get; set; }
+    public string? TitleBgm { get; set; }
+    public string? DialogueFont { get; set; }
+    public string? DialogueBoxBgHex { get; set; }
+    public string? DialogueBoxBorderHex { get; set; }
+    public string? AccentHex { get; set; }
+    public string? NameplateTextHex { get; set; }
+    public string? WindowIcon { get; set; }
+
+    public static bool TryParseHexColor(string? rawHex, out byte r, out byte g, out byte b, out byte a)
+    {
+        r = g = b = 0;
+        a = 255;
+        if (string.IsNullOrWhiteSpace(rawHex))
+            return false;
+
+        ReadOnlySpan<char> span = rawHex.AsSpan().Trim();
+        if (span.Length < 4 || span[0] != '#')
+            return false;
+
+        span = span[1..];
+        if (span.Length is 3 or 4)
+        {
+            if (!TryParseHexNibble(span[0], out int rn) ||
+                !TryParseHexNibble(span[1], out int gn) ||
+                !TryParseHexNibble(span[2], out int bn))
+                return false;
+
+            int an = 15;
+            if (span.Length == 4 && !TryParseHexNibble(span[3], out an))
+                return false;
+
+            r = (byte)((rn << 4) | rn);
+            g = (byte)((gn << 4) | gn);
+            b = (byte)((bn << 4) | bn);
+            a = (byte)((an << 4) | an);
+            return true;
+        }
+
+        if (span.Length is 6 or 8)
+        {
+            if (!TryParseHexByte(span[0], span[1], out byte rb) ||
+                !TryParseHexByte(span[2], span[3], out byte gb) ||
+                !TryParseHexByte(span[4], span[5], out byte bb))
+                return false;
+
+            byte ab = 255;
+            if (span.Length == 8 && !TryParseHexByte(span[6], span[7], out ab))
+                return false;
+
+            r = rb;
+            g = gb;
+            b = bb;
+            a = ab;
+            return true;
+        }
+
+        return false;
+    }
+
+    public static bool TryParseHexColorAbgr(string? rawHex, out uint abgr)
+    {
+        if (!TryParseHexColor(rawHex, out byte r, out byte g, out byte b, out byte a))
+        {
+            abgr = 0;
+            return false;
+        }
+
+        abgr = (uint)(r | (g << 8) | (b << 16) | (a << 24));
+        return true;
+    }
+
+    public static bool TryResolveTitleBackgroundPath(MuteProject project, string? configured, out string? resolvedPath)
+    {
+        resolvedPath = null;
+        if (project == null || string.IsNullOrWhiteSpace(configured))
+            return false;
+
+        string trimmed = configured.Trim();
+        if (project.ResolvedAssetPaths.TryGetValue($"bg.{trimmed}", out var bgPath))
+        {
+            resolvedPath = bgPath;
+            return true;
+        }
+        if (project.ResolvedAssetPaths.TryGetValue($"ui.{trimmed}", out var uiPath))
+        {
+            resolvedPath = uiPath;
+            return true;
+        }
+        return TryResolveDirectTypedAssetPath(
+            project,
+            trimmed,
+            MuteAssetTypes.IsImageFile,
+            static rel => rel.StartsWith("assets/bg/", StringComparison.OrdinalIgnoreCase) ||
+                          rel.StartsWith("assets/ui/", StringComparison.OrdinalIgnoreCase),
+            out resolvedPath);
+    }
+
+    public static bool TryResolveTitleBgmKey(MuteProject project, string? configured, out string? bgmKey)
+    {
+        bgmKey = null;
+        if (project == null || string.IsNullOrWhiteSpace(configured))
+            return false;
+
+        string trimmed = configured.Trim();
+        if (project.ResolvedAssetPaths.ContainsKey($"bgm.{trimmed}"))
+        {
+            bgmKey = trimmed;
+            return true;
+        }
+        return false;
+    }
+
+    public static bool TryResolveDialogueFontPath(MuteProject project, string? configured, out string? resolvedPath)
+    {
+        resolvedPath = null;
+        if (project == null || string.IsNullOrWhiteSpace(configured))
+            return false;
+
+        string trimmed = configured.Trim();
+        if (project.ResolvedAssetPaths.TryGetValue($"font.{trimmed}", out var fontPath))
+        {
+            resolvedPath = fontPath;
+            return true;
+        }
+        return TryResolveDirectTypedAssetPath(
+            project,
+            trimmed,
+            MuteAssetTypes.IsFontFile,
+            static rel => rel.StartsWith("assets/fonts/", StringComparison.OrdinalIgnoreCase),
+            out resolvedPath);
+    }
+
+    public static bool TryResolveWindowIconPath(MuteProject project, string? configured, out string? resolvedPath)
+    {
+        resolvedPath = null;
+        if (project == null || string.IsNullOrWhiteSpace(configured))
+            return false;
+
+        string trimmed = configured.Trim();
+        if (project.ResolvedAssetPaths.TryGetValue($"ui.{trimmed}", out var uiPath))
+        {
+            resolvedPath = uiPath;
+            return true;
+        }
+        return TryResolveDirectTypedAssetPath(
+            project,
+            trimmed,
+            MuteAssetTypes.IsImageFile,
+            static rel => rel.StartsWith("assets/ui/", StringComparison.OrdinalIgnoreCase),
+            out resolvedPath);
+    }
+
+    private static bool TryResolveDirectTypedAssetPath(
+        MuteProject project,
+        string candidatePath,
+        Func<string, bool> extensionPredicate,
+        Func<string, bool> categoryPrefixPredicate,
+        out string? resolvedPath)
+    {
+        resolvedPath = null;
+        if (project.AssetProvider is not { } provider)
+            return false;
+
+        if (!provider.TryNormalizeToRelativePath(candidatePath, out string rel) ||
+            !extensionPredicate(rel) ||
+            !categoryPrefixPredicate(rel) ||
+            project.IgnoreFilter.IsIgnored(rel, isDirectory: false) ||
+            !provider.FileExists(rel))
+        {
+            return false;
+        }
+
+        resolvedPath = provider.ResolveAssetPath(rel);
+        return true;
+    }
+
+    private static bool TryParseHexNibble(char c, out int value)
+    {
+        if (c is >= '0' and <= '9') { value = c - '0'; return true; }
+        if (c is >= 'a' and <= 'f') { value = c - 'a' + 10; return true; }
+        if (c is >= 'A' and <= 'F') { value = c - 'A' + 10; return true; }
+        value = 0;
+        return false;
+    }
+
+    private static bool TryParseHexByte(char hi, char lo, out byte value)
+    {
+        if (TryParseHexNibble(hi, out int h) && TryParseHexNibble(lo, out int l))
+        {
+            value = (byte)((h << 4) | l);
+            return true;
+        }
+        value = 0;
+        return false;
+    }
+}
+
 public sealed class MuteProjectSettings
 {
     public string Title { get; set; } = "Untitled Mute VN Project";
@@ -35,6 +235,7 @@ public sealed class MuteProjectSettings
     public string? EntryStoryline { get; set; }
     public string ArchivePassphrase { get; set; } = "mute-engine-inhouse-key-2026";
     public MuteArtExportFormat ArtExportFormat { get; set; } = MuteArtExportFormat.Png;
+    public MutePlayerThemeSettings? Player { get; set; }
 }
 
 public sealed class MuteAssetEntry
@@ -63,6 +264,8 @@ public sealed class MuteProject
     public HashSet<string> BackgroundKeys { get; } = new(StringComparer.Ordinal);
     public HashSet<string> BgmKeys { get; } = new(StringComparer.Ordinal);
     public HashSet<string> SfxKeys { get; } = new(StringComparer.Ordinal);
+    public HashSet<string> UiKeys { get; } = new(StringComparer.Ordinal);
+    public HashSet<string> FontKeys { get; } = new(StringComparer.Ordinal);
     public Dictionary<string, HashSet<string>> CharacterExpressions { get; } = new(StringComparer.Ordinal);
     public Dictionary<string, string> ResolvedAssetPaths { get; } = new(StringComparer.OrdinalIgnoreCase);
 
@@ -104,6 +307,8 @@ public sealed class MuteProject
     public string SpritesDirectory => Path.Combine(AssetsDirectory, "sprites");
     public string BgmDirectory => Path.Combine(AssetsDirectory, "bgm");
     public string SfxDirectory => Path.Combine(AssetsDirectory, "sfx");
+    public string UiDirectory => Path.Combine(AssetsDirectory, "ui");
+    public string FontsDirectory => Path.Combine(AssetsDirectory, "fonts");
 
     public string ResolveAssetPath(string relativePath)
     {
@@ -451,6 +656,8 @@ public sealed class MuteProject
                 destinationFolder = BackgroundsDirectory;
             else if (MuteAssetTypes.IsAudioFile(ext))
                 destinationFolder = BgmDirectory;
+            else if (MuteAssetTypes.IsFontFile(ext))
+                destinationFolder = FontsDirectory;
             else
                 destinationFolder = AssetsDirectory;
         }
@@ -500,6 +707,8 @@ public sealed class MuteProject
         BackgroundKeys.Clear();
         BgmKeys.Clear();
         SfxKeys.Clear();
+        UiKeys.Clear();
+        FontKeys.Clear();
         CharacterExpressions.Clear();
         ResolvedAssetPaths.Clear();
     }
@@ -638,6 +847,16 @@ public sealed class MuteProject
             SfxKeys.Add(key);
             ResolvedAssetPaths[$"sfx.{key}"] = resolvedPath;
         }
+        else if (category == "ui" && MuteAssetTypes.IsImageFile(ext))
+        {
+            UiKeys.Add(key);
+            ResolvedAssetPaths[$"ui.{key}"] = resolvedPath;
+        }
+        else if (category == "fonts" && MuteAssetTypes.IsFontFile(ext))
+        {
+            FontKeys.Add(key);
+            ResolvedAssetPaths[$"font.{key}"] = resolvedPath;
+        }
         else if (category == "sprites" && MuteAssetTypes.IsImageFile(ext))
         {
             // Expect either assets/sprites/<char>/<expr>.png or assets/sprites/<char>_<expr>.png
@@ -693,6 +912,12 @@ public sealed class MuteProject
         if (relPath.Equals("assets/sfx", StringComparison.OrdinalIgnoreCase) ||
             relPath.StartsWith("assets/sfx/", StringComparison.OrdinalIgnoreCase))
             return "sfx";
+        if (relPath.Equals("assets/ui", StringComparison.OrdinalIgnoreCase) ||
+            relPath.StartsWith("assets/ui/", StringComparison.OrdinalIgnoreCase))
+            return "ui";
+        if (relPath.Equals("assets/fonts", StringComparison.OrdinalIgnoreCase) ||
+            relPath.StartsWith("assets/fonts/", StringComparison.OrdinalIgnoreCase))
+            return "fonts";
         return "other";
     }
 }

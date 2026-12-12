@@ -4,7 +4,7 @@ using Brutal.Numerics;
 using MuteEngine.Core.Project;
 using MuteEngine.Core.Scripting;
 using MuteEngine.Studio.Assets;
-using MuteEngine.Studio.Audio;
+using MuteEngine.Runtime.Audio;
 using MuteEngine.Studio.Editor;
 using MuteEngine.Studio.Editor.Panels;
 using MuteEngine.Studio.Settings;
@@ -520,7 +520,7 @@ public sealed class PreviewPlayLiveAndStyleTests
               0,   0,   0,   0
         ];
 
-        var mips = MuteEngine.Studio.Rendering.MuteImageDecoder.BuildAlphaWeightedMipChain(baseRgba, 2, 2);
+        var mips = MuteEngine.Runtime.Rendering.MuteImageDecoder.BuildAlphaWeightedMipChain(baseRgba, 2, 2);
         Assert.Equal(2, mips.Count);
         Assert.Equal(1, mips[1].Width);
         Assert.Equal(1, mips[1].Height);

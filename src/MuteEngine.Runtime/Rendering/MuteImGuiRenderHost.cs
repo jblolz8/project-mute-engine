@@ -1,17 +1,20 @@
+using System.Runtime.InteropServices;
 using Brutal.ImGuiApi;
 using Brutal.Numerics;
 
-namespace MuteEngine.Studio.Rendering;
+namespace MuteEngine.Runtime.Rendering;
 
 /// <summary>
 /// Shared dual-ImGui context host (Studio workspace context + offscreen stage context),
 /// stage target clamping/callback state, and common Studio styling/font-loading helpers
 /// used by both Vulkan 1.3 and OpenGL 4.1 Core renderers.
 /// </summary>
-public sealed class MuteImGuiRenderHost
+public unsafe sealed class MuteImGuiRenderHost
 {
     public const int MinStageTargetDimension = 16;
     public const int MaxStageTargetDimension = 4096;
+
+    private readonly List<nint> _ownedFontBuffers = new();
 
     public ImGuiContextPtr MainContext { get; private set; }
     public ImGuiContextPtr StageContext { get; private set; }
@@ -36,19 +39,22 @@ public sealed class MuteImGuiRenderHost
         Math.Clamp(width, MinStageTargetDimension, MaxStageTargetDimension),
         Math.Clamp(height, MinStageTargetDimension, MaxStageTargetDimension));
 
-    public void InitializeDualContexts(Action initStageBackend, Action initMainBackend)
+    public void InitializeDualContexts(
+        Action initStageBackend,
+        Action initMainBackend,
+        byte[]? customDialogueFontTtf = null)
     {
         ArgumentNullException.ThrowIfNull(initStageBackend);
         ArgumentNullException.ThrowIfNull(initMainBackend);
 
         // 1. Offscreen Stage ImGui Context (for true debug-resolution stage rendering)
-        StageContext = CreateConfiguredContext(out var stageFonts);
+        StageContext = CreateConfiguredContext(customDialogueFontTtf, out var stageFonts);
         StageContextDialogueFonts = stageFonts;
         initStageBackend();
         ApplyStudioStyle();
 
         // 2. Main Studio Workspace ImGui Context (stays active by default for GLFW input callbacks)
-        MainContext = CreateConfiguredContext(out var mainFonts);
+        MainContext = CreateConfiguredContext(customDialogueFontTtf, out var mainFonts);
         MainDialogueFonts = mainFonts;
         initMainBackend();
         ApplyStudioStyle();
@@ -207,6 +213,19 @@ public sealed class MuteImGuiRenderHost
 
         IsRenderingOffscreenStage = false;
         ResetPendingStage();
+        FreeOwnedFontBuffers();
+    }
+
+    private void FreeOwnedFontBuffers()
+    {
+        for (int i = 0; i < _ownedFontBuffers.Count; i++)
+        {
+            if (_ownedFontBuffers[i] != 0)
+            {
+                NativeMemory.Free((void*)_ownedFontBuffers[i]);
+            }
+        }
+        _ownedFontBuffers.Clear();
     }
 
     public static void ApplyStudioStyle()
@@ -215,10 +234,29 @@ public sealed class MuteImGuiRenderHost
         ImGui.StyleColorsDark();
     }
 
-    public static MuteFontFamily LoadStageDialogueFontFamily(ImGuiIOPtr io)
+    public static MuteFontFamily LoadStageDialogueFontFamily(ImGuiIOPtr io) =>
+        LoadStageDialogueFontFamily(io, customDialogueFontTtf: null, ownedFontBuffers: null);
+
+    private static MuteFontFamily LoadStageDialogueFontFamily(
+        ImGuiIOPtr io,
+        byte[]? customDialogueFontTtf,
+        List<nint>? ownedFontBuffers)
     {
         // Keep Font 0 as ImGui's default crisp monospace font for the Studio IDE & Script Editor
         io.Fonts.AddFontDefault(default);
+
+        if (customDialogueFontTtf is { Length: > 0 } && ownedFontBuffers != null)
+        {
+            var customFont = TryAddFontFromMemory(io, customDialogueFontTtf, 45.0f, ownedFontBuffers);
+            if (!customFont.IsNull())
+            {
+                return new MuteFontFamily(
+                    Regular: customFont,
+                    Bold: customFont,
+                    Italic: customFont,
+                    BoldItalic: customFont);
+            }
+        }
 
         (string Regular, string Bold, string Italic, string BoldItalic)[] families =
         [
@@ -311,14 +349,80 @@ public sealed class MuteImGuiRenderHost
         }
     }
 
-    private static ImGuiContextPtr CreateConfiguredContext(out MuteFontFamily dialogueFonts)
+    private static ImFontPtr TryAddFontFromMemory(
+        ImGuiIOPtr io,
+        byte[] fontBytes,
+        float sizePixels,
+        List<nint> ownedFontBuffers)
+    {
+        if (fontBytes.Length < 12)
+            return default;
+
+        // Basic TrueType / OpenType magic validation so dummy/corrupt bytes never crash stb_truetype
+        bool looksValidTtf =
+            (fontBytes[0] == 0x00 && fontBytes[1] == 0x01 && fontBytes[2] == 0x00 && fontBytes[3] == 0x00) ||
+            (fontBytes[0] == (byte)'O' && fontBytes[1] == (byte)'T' && fontBytes[2] == (byte)'T' && fontBytes[3] == (byte)'O') ||
+            (fontBytes[0] == (byte)'t' && fontBytes[1] == (byte)'r' && fontBytes[2] == (byte)'u' && fontBytes[3] == (byte)'e') ||
+            (fontBytes[0] == (byte)'t' && fontBytes[1] == (byte)'t' && fontBytes[2] == (byte)'c' && fontBytes[3] == (byte)'f');
+        if (!looksValidTtf)
+            return default;
+
+        void* nativeBuf = null;
+        try
+        {
+            nativeBuf = NativeMemory.Alloc((nuint)fontBytes.Length);
+            fontBytes.AsSpan().CopyTo(new Span<byte>(nativeBuf, fontBytes.Length));
+
+            ImFontConfig cfg = new()
+            {
+                FontDataOwnedByAtlas = false,
+                OversampleH = 2,
+                OversampleV = 1,
+                PixelSnapH = false,
+                GlyphMaxAdvanceX = float.MaxValue,
+                RasterizerMultiply = 1.0f,
+                RasterizerDensity = 1.0f,
+                EllipsisChar = 0
+            };
+
+            ImFontPtr added = ImGui.PInvoke.ImFontAtlas_AddFontFromMemoryTTF(
+                io.Fonts,
+                nativeBuf,
+                fontBytes.Length,
+                sizePixels,
+                &cfg,
+                null);
+
+            if (!added.IsNull())
+            {
+                ownedFontBuffers.Add((nint)nativeBuf);
+                nativeBuf = null;
+                return added;
+            }
+        }
+        catch
+        {
+            // Fall back to system font family cleanly
+        }
+        finally
+        {
+            if (nativeBuf != null)
+            {
+                NativeMemory.Free(nativeBuf);
+            }
+        }
+
+        return default;
+    }
+
+    private ImGuiContextPtr CreateConfiguredContext(byte[]? customDialogueFontTtf, out MuteFontFamily dialogueFonts)
     {
         var ctx = ImGui.CreateContext();
         ImGui.SetCurrentContext(ctx);
         var io = ImGui.GetIO();
         io.IniFilename = null;
         io.ConfigFlags &= ~ImGuiConfigFlags.NavEnableKeyboard;
-        dialogueFonts = LoadStageDialogueFontFamily(io);
+        dialogueFonts = LoadStageDialogueFontFamily(io, customDialogueFontTtf, _ownedFontBuffers);
         return ctx;
     }
 }

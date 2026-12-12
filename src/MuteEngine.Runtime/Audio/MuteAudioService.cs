@@ -2,7 +2,7 @@ using Brutal.SdlApi;
 using Brutal.SdlApi.Mixer;
 using MuteEngine.Core.Project;
 
-namespace MuteEngine.Studio.Audio;
+namespace MuteEngine.Runtime.Audio;
 
 public unsafe sealed class MuteAudioService : IDisposable
 {

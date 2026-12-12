@@ -1,7 +1,7 @@
 using Brutal.ImGuiApi;
 using MuteEngine.Core.Packaging;
 using MuteEngine.Core.Project;
-using MuteEngine.Studio.Rendering;
+using MuteEngine.Runtime.Rendering;
 using SixLabors.ImageSharp;
 using SixLabors.ImageSharp.Formats.Gif;
 using SixLabors.ImageSharp.Formats.Png;
