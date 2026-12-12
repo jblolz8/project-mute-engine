@@ -1,0 +1,14 @@
+<Project>
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <LangVersion>latest</LangVersion>
+    <NoWarn>$(NoWarn);NU1902;NU1903;BRUTALCORE0011</NoWarn>
+    <Product>Mute Engine</Product>
+    <Company>Mute Note Studios</Company>
+    <Copyright>Copyright © Mute Note Studios</Copyright>
+    <Version>1.0.0</Version>
+  </PropertyGroup>
+</Project>

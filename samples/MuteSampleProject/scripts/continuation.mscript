@@ -1,0 +1,23 @@
+storyline "continuation" {
+	*bgm.kate_kody_butterfly*
+	"This is going to be a new beginning."
+	"Where we make stuff for ourselves."
+	"No more opinions of others on how to make it!"
+	"We'll all make it one way or another!"
+	"Let's all content create!!!"
+	clear
+	jump "story_test_list"
+}
+
+storyline "story_test_list" {
+	*bgm.kate_kody_butterfly*
+	"What next story to try?"
+	input_choice next_story [
+		"spooky story": "Spooky Story"
+	]
+	
+	switch next_story {
+		case "spooky story":
+			jump "spooky_story_intro"
+	}
+}

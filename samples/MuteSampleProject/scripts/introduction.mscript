@@ -1,0 +1,74 @@
+// Project Mute Engine - Sample Script
+// Use Up/Down arrow keys in the editor to scrub through each beat live!
+
+global char unknown = "???"
+char mute = "mute"
+char user = "Anon"
+char dev = "Dev"
+
+storyline "introduction" {
+  *bg.classroom transition.dissolve bgm.fabian_measures_did_you_know_curiouser_and_curiouser*
+	"You opened your eyes, the soft cool air washed over you."
+	"[i]Oh no... I don't wanna do homework again.[/i]"
+	"Something poked your thigh."
+
+	clear *bg.mute_looking_up_at_you transition.fade*
+	"She beamed up at you, when you expected for her to speak, she just gave you a wider smile."
+	*bg.mute_scribbling_to_sticky_note transition.dissolve sfx.scribble* "She then wrote something down on her sticky notes." "You squint your eyes trying to read it."
+	*bg.mute_showing_sticky_note_at_you*
+	unknown "\"What's your name?\""
+	input_text user
+	if normalized(user) match_in ("egg", "eggy", "omelettepony") {
+		*bg.mute_showing_sticky_note_at_you_shock pause.1.0* clear
+		*bg.mute_scribbling_to_sticky_note transition.dissolve sfx.scribble*
+		"Her eyes lit up and wrote down again."
+		*bg.mute_hi_mom_heart transition.dissolve wait* clear
+	}
+
+	*bg.mute_showing_sticky_note_at_you sfx.scribble*
+	unknown "Nice to meet you, {user}. I'm Mute."
+
+	*bg.classroom transition.fade show.mute expression.smile position.center*
+	"Huh./s That explains why..."
+	mute *expression.write*
+	user "Why am I here?"
+	mute *expression.note sfx.scribble* "You're here for a very important kind of homework..."
+		"...Game Development!!!"
+	"nauuu"
+
+	mute *position.left expression.note_shock_look_right*
+	unknown *transition.hpunch sfx.woosh* "Wait!"
+
+	mute *expression.note_look_right*
+	dev *position.right expression.exhausted* "Huff./p=500 Huff./p=500 Huff..."
+		*expression.explain* "We can't yet! There's a lot of features I wanna work on!"
+		*expression.count* "An in-studio art program./s In-studio audio editor./s Maybe even a-"
+	mute *expression.note*
+
+	input_choice interrupt [
+		"work": "\"You can work on it next week.\""
+		"fine": "\"Just improve the current features.\""
+		"insult": "\"You're fat and slow.\""
+	]
+
+	switch interrupt {
+		case "work":
+			dev *expression.thought* "Sigh./p Fine, I guess I can just work on those later."
+				*expression.explain* "You can test the current features and see what pain points it has to make our lives easier!"
+		case "fine":
+			dev *expression.thought* "Yeah... That's fair. I guess what's important is that we can make our own Visual Novels now."
+		default:
+			mute *expression.note_shock_look_right*
+			dev *expression.hamster_fat wait* clear
+	}
+
+	*hide.dev transition.dissolve*
+
+	mute *expression.write position.center sfx.scribble pause.1.5* clear
+	mute *expression.note* "I can't wait to see what you'll make!"
+	mute *expression.smile* clear
+
+	*bg.none hide.all transition.fade bgm.stop*
+
+	jump "continuation"
+}

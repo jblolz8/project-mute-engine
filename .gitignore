@@ -1,0 +1,32 @@
+# Build outputs & published binaries
+bin/
+obj/
+publish/
+artifacts/
+TestResults/
+*.mpak
+
+# Local Studio user settings & backups
+user-settings.json
+user-settings.json.bak
+*.bak
+*.tmp
+*~
+
+# Visual Studio / JetBrains / VS Code user files
+.vs/
+.idea/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+*.DotSettings.user
+
+# Logs & crash dumps
+*.log
+*.dmp
+
+# OS metadata
+.DS_Store
+Thumbs.db
+desktop.ini

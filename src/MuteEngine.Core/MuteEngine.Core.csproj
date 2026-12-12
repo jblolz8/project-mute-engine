@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Ahwoo.Brutal.Core" Version="2026.10.*" />
+    <PackageReference Include="Ahwoo.Brutal.Numerics" Version="2026.10.*" />
+  </ItemGroup>
+</Project>

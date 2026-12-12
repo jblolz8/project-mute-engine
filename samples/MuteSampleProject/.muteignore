@@ -1,0 +1,36 @@
+# Mute Engine Ignore Rules (.muteignore)
+# Ignored files stay visible (dimmed) in Studio, and are excluded from linting & .mpak exports.
+
+# Build outputs & archives
+build/
+*.mpak
+
+# Temporary & backup files
+*~
+*.bak
+*.tmp
+
+# Work-in-progress art & audio source files
+*.mart
+*.kra
+*.psd
+*.psb
+*.clip
+*.xcf
+*.ase
+*.aseprite
+*.blend
+*.aud
+*.aup3
+*.flp
+
+# Documentation & project metadata
+CREDITS.md
+
+# OS & VCS metadata
+.git/
+.vs/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini

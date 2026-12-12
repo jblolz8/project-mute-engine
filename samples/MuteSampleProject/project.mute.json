@@ -1,0 +1,9 @@
+{
+  "title": "Mute Sample Project",
+  "author": "In-House Studio",
+  "baseWidth": 854,
+  "baseHeight": 480,
+  "entryScript": "scripts/introduction.mscript",
+  "archivePassphrase": "mute-engine-inhouse-key-2026",
+  "artExportFormat": "Webp"
+}

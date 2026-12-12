@@ -1,0 +1,58 @@
+char guy = "You"
+char spookie = "Spookie"
+
+storyline "spooky_story_intro" {
+  *bg.spooky_house bgm.spinning_clocks_lunar_dunes transition.dissolve*
+	"Few months ago, you lost your job./s Instead of having to waste the bulk of your savings on paying rent, you went ahead to buy a cheap home."
+	"You never knew it was going to be this bad in the middle of no where."
+	"The previous owner that sold it to you just mailed you the keys, papers, and everything./s No other words before disappearing."
+	"This was incredibly shady, but it was better than being homeless."
+	*sfx.spooky_footsteps* clear
+	jump "spooky_story_living_room"
+}
+
+storyline "spooky_story_living_room" {
+	*bg.spooky_living_room bgm.kevin_hartnell_aurora transition.fade*
+	"The inside was much worse."
+	"Unkept./p Barricaded./p Unlivable./s As if a junkie trashed the place."
+	guy "[i]Fucking junkies...[/i]"
+	
+	clear *sfx.suspense_sting*
+	spookie *show.spookie expression.spookie transition.dissolve*
+	"[shake]!!![/shake]"
+	spookie *expression.talk*
+	unknown "[wave=0.3][color=#9fd7ff]Please, no swearing in my house.[/color][/wave]"
+	spookie *expression.talk_shocked*
+	unknown "[wave=0.5][color=#9fd7ff]I-I mean... Boo. Leave this place.[/color][/wave]"
+	spookie *expression.nervous_look_away_sweat*
+	unknown "[wave][color=#9fd7ff]...[/color][/wave]"
+	"[i]Is that supposed to be a ghost?[/i]"
+	
+	input_choice ask [
+		"name": "What's your name?"
+		"ghost?": "Are you supposed to be a ghost?"
+	]
+	
+	if ask equals "ghost?" {
+		spookie *expression.spookie*
+		guy "What are you supposed to be?"
+		spookie *expression.talk_unimpressed*
+		unknown "[wave=0.3][color=#9fd7ff]Are you stupid? Of course I am.[/color][/wave]"
+	}
+	
+	spookie *expression.talk* "[wave=0.3][color=#9fd7ff]I'm.../p Spookie./s I'm your new roommate.[/color][/wave]"
+	spookie *expression.talk_nervous* "[wave=0.3][color=#9fd7ff]I was the one that sent you the keys,/p papers,/p and everything.[/color][/wave]"
+	spookie *expression.nervous*
+	"???"
+	guy "But this house is still mine, right?"
+	spookie *expression.talk_unimpressed* "[wave=0.3][color=#9fd7ff]Well,/p yeah./s But you can't get rid of me.[/color][/wave]"
+	guy "Why not? You sold me the place."
+	spookie *expression.talk_nervous* "[wave=0.3][color=#9fd7ff]It gets lonely out here, it would be nice to have someone to live with.[/color][/wave]"
+	spookie *expression.talk_unimpressed* "[wave=0.3][color=#9fd7ff]I already tried letting people rent in here but they ditch on me a month later.[/color][/wave]"
+	spookie *expression.nervous_look_away* "[wave=0.3][color=#9fd7ff]...[/color][/wave]"
+	
+	*hide.spookie bg.none bgm.stop transition.dissolve*
+	"DONE. I suck at writing."
+	"Somethingsomething ghost bj woowoo"
+	jump "story_test_list"
+}
