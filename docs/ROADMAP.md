@@ -15,13 +15,12 @@
 - **Single-Window Studio:** `Story Writing`, `Play Preview`, and `Art Studio` workspace tabs; Project Directory with `.muteignore` dimming & drag-drop; File Inspector with waveform & safe-zone guides; `F1` Studio Guide; `.mpak` archive packer; single-schema `%AppData%` settings & per-project session persistence.
 - **Built-In Art Studio:** `.mart` binary layer format, blend modes, alpha-inheritance clipping masks, 22-parameter procedural brush engine, Windows Ink / WinTab stylus input, selection/transform/crop, and automatic lossless `.webp`/`.png` companion export.
 - **Sample Showcase (`samples/MuteSampleProject`):** Lean `.webp`-based multi-story feature showcase hub (`introduction`, `story_test_list`, `stories/spooky_story`) + `CREDITS.md`.
-- **Verification:** 170+ headless xUnit tests + automated Vulkan 1.3 and OpenGL 4.1 Core interactive GPU/audio stress bots.
+- **Dual-Backend Shared Host & Verification:** Unified `MuteImGuiRenderHost` + `MuteRendererTextureCache<THandle>` across Vulkan 1.3 and OpenGL 4.1 Core (zero cross-backend coupling, frame-deferred Vulkan retirement, 178 headless xUnit tests + automated Vulkan & OpenGL GPU/audio stress bots).
 
 ---
 
 ## Parked Post-Commit #1 Engineering Refactors
 
-- **Vulkan / OpenGL Shared Host Collapse:** Extract duplicated dual-`ImGuiContextPtr` orchestration, texture hot-reload/animation/mip-update stepping, and stale texture pruning from `VulkanMuteRenderer` and `OpenGlMuteRenderer` into one shared host over thin GPU backends (verify with `run-tests.ps1` dual-GPU stress bots).
 - **Duplicate Asset-Key Linter Warning:** Emit a friendly diagnostic when two non-ignored assets in the same category (`bg/`, `bgm/`, `sfx/`, or `sprites/<char>/`) share the same filename stem across different subfolders.
 
 ---

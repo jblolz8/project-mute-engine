@@ -135,7 +135,7 @@ internal sealed class HeadlessMockRenderer : IMuteRenderer
 
         if (_pendingStageCallback != null && _pendingStageSize.X > 0 && _pendingStageSize.Y > 0)
         {
-            VulkanMuteRenderer.RecordOffscreenStageWindow(
+            MuteImGuiRenderHost.RecordOffscreenStageWindow(
                 _pendingStageSize.X,
                 _pendingStageSize.Y,
                 default,

@@ -13,26 +13,18 @@ using static Brutal.VulkanApi.VkImageUsageFlags;
 
 namespace MuteEngine.Studio.Rendering;
 
-public unsafe sealed class VulkanMuteRenderer : IMuteRenderer
+public unsafe sealed class VulkanMuteRenderer : IMuteRenderer, IMuteTextureCacheBackend<VulkanMuteRenderer.VulkanTextureHandle>
 {
-    private const long HotReloadCheckIntervalMs = 1500;
-    private const long AnimationRestartGapMs = 250;
-
-    private sealed class VulkanCachedTexture
-    {
-        public required VkImage Image { get; init; }
-        public required VmaAllocation Allocation { get; init; }
-        public required VkImageView ImageView { get; init; }
-        public required MuteGpuTexture GpuTexture { get; init; }
-        public required MuteDecodedImage? Animation { get; init; }
-        public required List<MuteMipLevel>? MipBuffers { get; init; }
-        public required long NextCheckTickMs { get; set; }
-        public int CurrentFrameIndex { get; set; }
-        public long AnimationOriginTickMs { get; set; }
-        public long LastSampledTickMs { get; set; }
-    }
+    public readonly record struct VulkanTextureHandle(
+        VkImage Image,
+        VmaAllocation Allocation,
+        VkImageView ImageView,
+        ImTextureRef TextureRef);
 
     private readonly GlfwWindow _window;
+    private readonly MuteImGuiRenderHost _imguiHost = new();
+    private readonly MuteRendererTextureCache<VulkanTextureHandle> _textureCache;
+    private readonly List<VulkanTextureHandle> _deferredRetiredTextures = new(8);
     private Instance _instance = null!;
     private VkSurfaceKHR _surface;
     private PhysicalDevice _physicalDevice = null!;
@@ -69,21 +61,15 @@ public unsafe sealed class VulkanMuteRenderer : IMuteRenderer
     private nuint _uploadStagingCapacity;
     private nuint _frameStagingUsedBytes;
     private bool _hasUploadStagingBuffer;
-    private bool _isBuildingRenderFrame;
     private readonly List<PendingImageRegionUpload> _pendingFrameUploads = new(8);
     private VkSampler _linearSampler;
     private VkSampler _stageUpscaleSampler;
 
-    private ImGuiContextPtr _imguiContext;
-    private MuteFontFamily _stageDialogueFonts;
     private GlfwBackend _imguiGlfwBackend = null!;
     private VulkanBackend _imguiVulkanBackend = null!;
     private VkRenderPass _imguiRenderPass;
     private VkFramebuffer[] _imguiFramebuffers = [];
 
-    private ImGuiContextPtr _stageImGuiContext;
-    private MuteFontFamily _stageContextDialogueFonts;
-    private bool _isRenderingOffscreenStage;
     private VulkanBackend _stageVulkanBackend = null!;
     private VkRenderPass _stageRenderPass;
     private VkImage _stageImage;
@@ -94,20 +80,16 @@ public unsafe sealed class VulkanMuteRenderer : IMuteRenderer
     private bool _hasStageTarget;
     private int _stageTargetWidth;
     private int _stageTargetHeight;
-    private MuteDrawStageCallback? _pendingStageCallback;
-    private int _pendingStageWidth;
-    private int _pendingStageHeight;
-
-    private readonly Dictionary<string, VulkanCachedTexture> _textures = new(StringComparer.OrdinalIgnoreCase);
 
     public string BackendName => "Vulkan 1.3";
     public int2 FramebufferSize => new(_swapchainExtent.Width, _swapchainExtent.Height);
-    public ImFontPtr StageDialogueFont => _isRenderingOffscreenStage ? _stageContextDialogueFonts.Regular : _stageDialogueFonts.Regular;
-    public MuteFontFamily StageDialogueFonts => _isRenderingOffscreenStage ? _stageContextDialogueFonts : _stageDialogueFonts;
+    public ImFontPtr StageDialogueFont => _imguiHost.StageDialogueFont;
+    public MuteFontFamily StageDialogueFonts => _imguiHost.StageDialogueFonts;
 
     public VulkanMuteRenderer(GlfwWindow window)
     {
         _window = window;
+        _textureCache = new MuteRendererTextureCache<VulkanTextureHandle>(this);
         InitializeVulkan();
         CreateSwapchain();
         InitializeImGui();
@@ -310,146 +292,33 @@ public unsafe sealed class VulkanMuteRenderer : IMuteRenderer
         var capabilities = _physicalDevice.GetSurfaceCapabilitiesKHR(_surface);
         int minImgCount = Math.Max(capabilities.MinImageCount, 2);
 
-        // 1. Offscreen Stage ImGui Context (for true debug-resolution stage rendering)
-        _stageImGuiContext = ImGui.CreateContext();
-        ImGui.SetCurrentContext(_stageImGuiContext);
-        var stageIo = ImGui.GetIO();
-        stageIo.IniFilename = null;
-        stageIo.ConfigFlags &= ~ImGuiConfigFlags.NavEnableKeyboard;
-        _stageContextDialogueFonts = LoadStageDialogueFontFamily(stageIo);
-        _stageVulkanBackend = new VulkanBackend(new VulkanBackend.CreateInfo
-        {
-            Device = _device,
-            GraphicsQueue = _queue,
-            RenderPass = _stageRenderPass,
-            SubPass = 0,
-            MinImageCount = minImgCount,
-            ImageCount = _swapchainImages.Length,
-            SampleCount = VkSampleCountFlags._1Bit,
-            DescriptorPoolSize = 128
-        });
-        ApplyStudioStyle();
-
-        // 2. Main Studio Workspace ImGui Context (stays active by default for GLFW input callbacks)
-        _imguiContext = ImGui.CreateContext();
-        ImGui.SetCurrentContext(_imguiContext);
-        var io = ImGui.GetIO();
-        io.IniFilename = null;
-        io.ConfigFlags &= ~ImGuiConfigFlags.NavEnableKeyboard;
-        _stageDialogueFonts = LoadStageDialogueFontFamily(io);
-
-        _imguiGlfwBackend = new GlfwBackend(_window, GlfwBackend.ClientApi.Vulkan);
-        _imguiVulkanBackend = new VulkanBackend(new VulkanBackend.CreateInfo
-        {
-            Device = _device,
-            GraphicsQueue = _queue,
-            RenderPass = _imguiRenderPass,
-            SubPass = 0,
-            MinImageCount = minImgCount,
-            ImageCount = _swapchainImages.Length,
-            SampleCount = VkSampleCountFlags._1Bit,
-            DescriptorPoolSize = 256
-        });
-
-        ApplyStudioStyle();
-    }
-
-    public static void ApplyStudioStyle()
-    {
-        // Barebones base Dear ImGui dark theme — no custom rounding, padding, or margin overrides.
-        ImGui.StyleColorsDark();
-    }
-
-    public static MuteFontFamily LoadStageDialogueFontFamily(ImGuiIOPtr io)
-    {
-        // Keep Font 0 as ImGui's default crisp monospace font for the Studio IDE & Script Editor
-        io.Fonts.AddFontDefault(default);
-
-        (string Regular, string Bold, string Italic, string BoldItalic)[] families =
-        [
-            (
-                @"C:\Windows\Fonts\segoeui.ttf",
-                @"C:\Windows\Fonts\segoeuib.ttf",
-                @"C:\Windows\Fonts\segoeuii.ttf",
-                @"C:\Windows\Fonts\segoeuiz.ttf"
-            ),
-            (
-                @"C:\Windows\Fonts\arial.ttf",
-                @"C:\Windows\Fonts\arialbd.ttf",
-                @"C:\Windows\Fonts\ariali.ttf",
-                @"C:\Windows\Fonts\arialbi.ttf"
-            ),
-            (
-                "/System/Library/Fonts/Supplemental/Arial.ttf",
-                "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
-                "/System/Library/Fonts/Supplemental/Arial Italic.ttf",
-                "/System/Library/Fonts/Supplemental/Arial Bold Italic.ttf"
-            ),
-            (
-                "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-                "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-                "/usr/share/fonts/truetype/dejavu/DejaVuSans-Oblique.ttf",
-                "/usr/share/fonts/truetype/dejavu/DejaVuSans-BoldOblique.ttf"
-            )
-        ];
-
-        static ImFontPtr TryAddFont(ImGuiIOPtr ioPtr, string path)
-        {
-            if (!File.Exists(path))
-                return default;
-            try
+        _imguiHost.InitializeDualContexts(
+            initStageBackend: () => _stageVulkanBackend = new VulkanBackend(new VulkanBackend.CreateInfo
             {
-                return ioPtr.Fonts.AddFontFromFileTTF(path, 45.0f, default, default);
-            }
-            catch
+                Device = _device,
+                GraphicsQueue = _queue,
+                RenderPass = _stageRenderPass,
+                SubPass = 0,
+                MinImageCount = minImgCount,
+                ImageCount = _swapchainImages.Length,
+                SampleCount = VkSampleCountFlags._1Bit,
+                DescriptorPoolSize = 128
+            }),
+            initMainBackend: () =>
             {
-                return default;
-            }
-        }
-
-        foreach (var fam in families)
-        {
-            var reg = TryAddFont(io, fam.Regular);
-            if (!reg.IsNull())
-            {
-                var bold = TryAddFont(io, fam.Bold);
-                var italic = TryAddFont(io, fam.Italic);
-                var boldItalic = TryAddFont(io, fam.BoldItalic);
-                return new MuteFontFamily(
-                    Regular: reg,
-                    Bold: bold.IsNull() ? reg : bold,
-                    Italic: italic.IsNull() ? reg : italic,
-                    BoldItalic: boldItalic.IsNull() ? (!bold.IsNull() ? bold : reg) : boldItalic);
-            }
-        }
-
-        return default;
-    }
-
-    public static void RecordOffscreenStageWindow(
-        int width,
-        int height,
-        ImFontPtr stageDialogueFont,
-        MuteDrawStageCallback callback)
-    {
-        ImGui.SetNextWindowPos(new float2(0, 0), ImGuiCond.Always);
-        ImGui.SetNextWindowSize(new float2(width, height), ImGuiCond.Always);
-
-        var flags = ImGuiWindowFlags.NoTitleBar | ImGuiWindowFlags.NoResize | ImGuiWindowFlags.NoMove |
-                    ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse |
-                    ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoBackground | ImGuiWindowFlags.NoInputs;
-
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new float2(0, 0));
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowBorderSize, 0.0f);
-
-        if (ImGui.Begin("##OffscreenStageTargetHost"u8, flags))
-        {
-            var dl = ImGui.GetWindowDrawList();
-            callback(dl, new float2(0, 0), new float2(width, height), stageDialogueFont);
-        }
-        ImGui.End();
-
-        ImGui.PopStyleVar(2);
+                _imguiGlfwBackend = new GlfwBackend(_window, GlfwBackend.ClientApi.Vulkan);
+                _imguiVulkanBackend = new VulkanBackend(new VulkanBackend.CreateInfo
+                {
+                    Device = _device,
+                    GraphicsQueue = _queue,
+                    RenderPass = _imguiRenderPass,
+                    SubPass = 0,
+                    MinImageCount = minImgCount,
+                    ImageCount = _swapchainImages.Length,
+                    SampleCount = VkSampleCountFlags._1Bit,
+                    DescriptorPoolSize = 256
+                });
+            });
     }
 
     private void CreateStageOffscreenRenderPass()
@@ -510,23 +379,19 @@ public unsafe sealed class VulkanMuteRenderer : IMuteRenderer
         }, null);
     }
 
-    public MuteStageRenderTarget AcquireStageRenderTarget(int width, int height, MuteDrawStageCallback drawStageCallback)
+    public MuteStageRenderTarget AcquireStageRenderTarget(int width, int height, MuteDrawStageCallback drawStageCallback) =>
+        _imguiHost.AcquireStageRenderTarget(
+            width,
+            height,
+            drawStageCallback,
+            EnsureStageRenderTargetForHost,
+            uv0: new float2(0.0f, 0.0f),
+            uv1: new float2(1.0f, 1.0f));
+
+    private (bool IsValid, ImTextureRef TextureRef) EnsureStageRenderTargetForHost(int width, int height)
     {
-        int targetW = Math.Clamp(width, 16, 4096);
-        int targetH = Math.Clamp(height, 16, 4096);
-
-        EnsureStageRenderTarget(targetW, targetH);
-        _pendingStageCallback = drawStageCallback;
-        _pendingStageWidth = targetW;
-        _pendingStageHeight = targetH;
-
-        return new MuteStageRenderTarget(
-            IsValid: _hasStageTarget,
-            TextureRef: _stageTexRef,
-            Width: targetW,
-            Height: targetH,
-            Uv0: new float2(0.0f, 0.0f),
-            Uv1: new float2(1.0f, 1.0f));
+        EnsureStageRenderTarget(width, height);
+        return (_hasStageTarget, _stageTexRef);
     }
 
     private void EnsureStageRenderTarget(int width, int height)
@@ -615,39 +480,11 @@ public unsafe sealed class VulkanMuteRenderer : IMuteRenderer
         _hasStageTarget = false;
     }
 
-    private ImTextureRef AddTextureOnMainBackend(VkSampler sampler, VkImageView view, VkImageLayout layout)
-    {
-        var prev = ImGui.GetCurrentContext();
-        bool switched = !prev.Equals(_imguiContext);
-        if (switched)
-            ImGui.SetCurrentContext(_imguiContext);
-        try
-        {
-            return _imguiVulkanBackend.AddTexture(sampler, view, layout);
-        }
-        finally
-        {
-            if (switched)
-                ImGui.SetCurrentContext(prev);
-        }
-    }
+    private ImTextureRef AddTextureOnMainBackend(VkSampler sampler, VkImageView view, VkImageLayout layout) =>
+        _imguiHost.RunInMainContext(() => _imguiVulkanBackend.AddTexture(sampler, view, layout));
 
-    private void RemoveTextureOnMainBackend(ImTextureRef texRef)
-    {
-        var prev = ImGui.GetCurrentContext();
-        bool switched = !prev.Equals(_imguiContext);
-        if (switched)
-            ImGui.SetCurrentContext(_imguiContext);
-        try
-        {
-            _imguiVulkanBackend.RemoveTexture(texRef);
-        }
-        finally
-        {
-            if (switched)
-                ImGui.SetCurrentContext(prev);
-        }
-    }
+    private void RemoveTextureOnMainBackend(ImTextureRef texRef) =>
+        _imguiHost.RunInMainContext(() => _imguiVulkanBackend.RemoveTexture(texRef));
 
     private void CreateImGuiRenderPassAndFramebuffers()
     {
@@ -739,63 +576,16 @@ public unsafe sealed class VulkanMuteRenderer : IMuteRenderer
         CreateImGuiFramebuffers();
     }
 
-    public bool TryGetOrLoadTexture(string fullPath, out MuteGpuTexture texture)
+    public bool TryGetOrLoadTexture(string fullPath, out MuteGpuTexture texture) =>
+        _textureCache.TryGetOrLoadTexture(fullPath, out texture);
+
+    bool IMuteTextureCacheBackend<VulkanTextureHandle>.TryCreateFileTexture(
+        IReadOnlyList<MuteMipLevel> mipChain,
+        out VulkanTextureHandle handle,
+        out ImTextureRef textureRef)
     {
-        texture = default;
-        long nowMs = Environment.TickCount64;
-
-        if (_textures.TryGetValue(fullPath, out var cached))
-        {
-            bool stillValid = true;
-            if (nowMs >= cached.NextCheckTickMs)
-            {
-                if (File.Exists(fullPath) && File.GetLastWriteTimeUtc(fullPath) == cached.GpuTexture.LastWriteUtc)
-                {
-                    cached.NextCheckTickMs = nowMs + HotReloadCheckIntervalMs;
-                }
-                else
-                {
-                    _device.WaitIdle();
-                    DestroyCachedTexture(cached);
-                    _textures.Remove(fullPath);
-                    stillValid = false;
-                }
-            }
-
-            if (stillValid)
-            {
-                if (cached.Animation is { IsAnimated: true } anim && cached.MipBuffers != null)
-                {
-                    if (nowMs - cached.LastSampledTickMs > AnimationRestartGapMs)
-                    {
-                        cached.AnimationOriginTickMs = nowMs;
-                    }
-
-                    cached.LastSampledTickMs = nowMs;
-                    int nextFrame = anim.GetFrameIndexAt(nowMs - cached.AnimationOriginTickMs);
-                    if (nextFrame != cached.CurrentFrameIndex)
-                    {
-                        MuteImageDecoder.UpdateAlphaWeightedMipChainInPlace(anim.Frames[nextFrame].Rgba, cached.MipBuffers);
-                        UploadMipChainToVkImage(cached.Image, cached.MipBuffers);
-                        cached.CurrentFrameIndex = nextFrame;
-                    }
-                }
-
-                texture = cached.GpuTexture;
-                return true;
-            }
-        }
-
-        if (!File.Exists(fullPath))
-            return false;
-
-        DateTime lastWrite = File.GetLastWriteTimeUtc(fullPath);
-        if (!MuteImageDecoder.TryDecodeImage(fullPath, out var decoded) || decoded.Frames.Length == 0)
-            return false;
-
-        int width = decoded.Width;
-        int height = decoded.Height;
-        var mipChain = MuteImageDecoder.BuildAlphaWeightedMipChain(decoded.Frames[0].Rgba, width, height);
+        int width = mipChain[0].Width;
+        int height = mipChain[0].Height;
         int mipLevels = mipChain.Count;
 
         _device.WaitIdle();
@@ -836,27 +626,19 @@ public unsafe sealed class VulkanMuteRenderer : IMuteRenderer
 
         UploadMipChainToVkImage(img, mipChain);
 
-        var texRef = AddTextureOnMainBackend(
+        textureRef = AddTextureOnMainBackend(
             _linearSampler,
             view,
             VkImageLayout.ShaderReadOnlyOptimal);
 
-        texture = new MuteGpuTexture(texRef, width, height, lastWrite, decoded.Frames.Length, decoded.TotalDurationMs);
-        _textures[fullPath] = new VulkanCachedTexture
-        {
-            Image = img,
-            Allocation = alloc,
-            ImageView = view,
-            GpuTexture = texture,
-            Animation = decoded.IsAnimated ? decoded : null,
-            MipBuffers = decoded.IsAnimated ? mipChain : null,
-            NextCheckTickMs = nowMs + HotReloadCheckIntervalMs,
-            CurrentFrameIndex = 0,
-            AnimationOriginTickMs = nowMs,
-            LastSampledTickMs = nowMs
-        };
+        handle = new VulkanTextureHandle(img, alloc, view, textureRef);
         return true;
     }
+
+    void IMuteTextureCacheBackend<VulkanTextureHandle>.UpdateFileTextureMipChain(
+        VulkanTextureHandle handle,
+        IReadOnlyList<MuteMipLevel> mipChain) =>
+        UploadMipChainToVkImage(handle.Image, mipChain);
 
     private void EnsureUploadStagingBuffer(nuint minBytes)
     {
@@ -962,7 +744,7 @@ public unsafe sealed class VulkanMuteRenderer : IMuteRenderer
             runningOffset += (nuint)mip.Rgba.Length;
         }
 
-        if (_isBuildingRenderFrame)
+        if (_textureCache.IsBuildingRenderFrame)
             _frameStagingUsedBytes = runningOffset;
 
         _allocator.FlushAllocation(_uploadStagingAlloc, new ByteSize(baseOffset), new ByteSize(requiredBytes));
@@ -1075,7 +857,7 @@ public unsafe sealed class VulkanMuteRenderer : IMuteRenderer
 
         bool discardPrev = isInitialFullUpload && x0 == 0 && y0 == 0 && rw == fullWidth && rh == fullHeight;
 
-        if (_isBuildingRenderFrame)
+        if (_textureCache.IsBuildingRenderFrame)
         {
             _frameStagingUsedBytes = baseOffset + requiredBytes;
             _pendingFrameUploads.Add(new PendingImageRegionUpload(
@@ -1337,7 +1119,7 @@ public unsafe sealed class VulkanMuteRenderer : IMuteRenderer
     }
 
     public bool TryUpdateDynamicTexture(string key, int width, int height, ReadOnlySpan<byte> rgbaPixels, out MuteGpuTexture texture) =>
-        TryUpdateDynamicTextureRegion(key, width, height, rgbaPixels, 0, 0, width, height, out texture);
+        _textureCache.TryUpdateDynamicTexture(key, width, height, rgbaPixels, out texture);
 
     public bool TryUpdateDynamicTextureRegion(
         string key,
@@ -1348,40 +1130,34 @@ public unsafe sealed class VulkanMuteRenderer : IMuteRenderer
         int dirtyY,
         int dirtyWidth,
         int dirtyHeight,
-        out MuteGpuTexture texture)
+        out MuteGpuTexture texture) =>
+        _textureCache.TryUpdateDynamicTextureRegion(
+            key,
+            fullWidth,
+            fullHeight,
+            fullRgbaPixels,
+            dirtyX,
+            dirtyY,
+            dirtyWidth,
+            dirtyHeight,
+            out texture);
+
+    public void RemoveDynamicTexture(string key) => _textureCache.RemoveDynamicTexture(key);
+
+    public void InvalidateTexture(string fullPath) => _textureCache.InvalidateTexture(fullPath);
+
+    public void PruneStaleFileTextures() => _textureCache.PruneStaleFileTextures();
+
+    public void ClearTextureCache() => _textureCache.ClearTextureCache();
+
+    bool IMuteTextureCacheBackend<VulkanTextureHandle>.TryCreateDynamicTexture(
+        int width,
+        int height,
+        ReadOnlySpan<byte> rgbaPixels,
+        out VulkanTextureHandle handle,
+        out ImTextureRef textureRef)
     {
-        texture = default;
-        if (string.IsNullOrEmpty(key) || fullWidth <= 0 || fullHeight <= 0 || fullRgbaPixels.Length < fullWidth * fullHeight * 4)
-            return false;
-
-        string dynKey = "__dyn__:" + key;
-        DateTime nowUtc = DateTime.UtcNow;
-
-        if (_textures.TryGetValue(dynKey, out var existing))
-        {
-            if (existing.GpuTexture.Width == fullWidth && existing.GpuTexture.Height == fullHeight)
-            {
-                StageOrSubmitImageRegionUpload(
-                    existing.Image,
-                    fullWidth,
-                    fullHeight,
-                    fullRgbaPixels,
-                    dirtyX,
-                    dirtyY,
-                    dirtyWidth,
-                    dirtyHeight,
-                    isInitialFullUpload: false);
-                texture = existing.GpuTexture with { LastWriteUtc = nowUtc };
-                return true;
-            }
-
-            if (!_isBuildingRenderFrame)
-                _device.WaitIdle();
-            DestroyCachedTexture(existing);
-            _textures.Remove(dynKey);
-        }
-
-        if (!_isBuildingRenderFrame)
+        if (!_textureCache.IsBuildingRenderFrame)
             _device.WaitIdle();
 
         _allocator.CreateImage(
@@ -1389,7 +1165,7 @@ public unsafe sealed class VulkanMuteRenderer : IMuteRenderer
             {
                 ImageType = VkImageType._2D,
                 Format = R8G8B8A8UNorm,
-                Extent = new VkExtent3D(fullWidth, fullHeight, 1),
+                Extent = new VkExtent3D(width, height, 1),
                 MipLevels = 1,
                 ArrayLayers = 1,
                 Samples = VkSampleCountFlags._1Bit,
@@ -1420,166 +1196,91 @@ public unsafe sealed class VulkanMuteRenderer : IMuteRenderer
 
         StageOrSubmitImageRegionUpload(
             img,
-            fullWidth,
-            fullHeight,
-            fullRgbaPixels,
+            width,
+            height,
+            rgbaPixels,
             0,
             0,
-            fullWidth,
-            fullHeight,
+            width,
+            height,
             isInitialFullUpload: true);
 
-        var texRef = AddTextureOnMainBackend(
+        textureRef = AddTextureOnMainBackend(
             _linearSampler,
             view,
             VkImageLayout.ShaderReadOnlyOptimal);
 
-        texture = new MuteGpuTexture(texRef, fullWidth, fullHeight, nowUtc);
-        _textures[dynKey] = new VulkanCachedTexture
-        {
-            Image = img,
-            Allocation = alloc,
-            ImageView = view,
-            GpuTexture = texture,
-            Animation = null,
-            MipBuffers = null,
-            NextCheckTickMs = long.MaxValue,
-            CurrentFrameIndex = 0,
-            AnimationOriginTickMs = 0,
-            LastSampledTickMs = 0
-        };
+        handle = new VulkanTextureHandle(img, alloc, view, textureRef);
         return true;
     }
 
-    private bool _pendingStaleFilePrune;
+    void IMuteTextureCacheBackend<VulkanTextureHandle>.UpdateDynamicTextureRegion(
+        VulkanTextureHandle handle,
+        int fullWidth,
+        int fullHeight,
+        ReadOnlySpan<byte> fullRgbaPixels,
+        int dirtyX,
+        int dirtyY,
+        int dirtyWidth,
+        int dirtyHeight) =>
+        StageOrSubmitImageRegionUpload(
+            handle.Image,
+            fullWidth,
+            fullHeight,
+            fullRgbaPixels,
+            dirtyX,
+            dirtyY,
+            dirtyWidth,
+            dirtyHeight,
+            isInitialFullUpload: false);
 
-    public void RemoveDynamicTexture(string key)
+    void IMuteTextureCacheBackend<VulkanTextureHandle>.OnBeforeRetireBatch(
+        bool isBuildingRenderFrame,
+        bool gpuAlreadyIdle)
     {
-        if (string.IsNullOrEmpty(key))
-            return;
-        string dynKey = "__dyn__:" + key;
-        if (_textures.Remove(dynKey, out var cached))
-        {
-            if (!_isBuildingRenderFrame)
-                _device.WaitIdle();
-            DestroyCachedTexture(cached);
-        }
-    }
-
-    public void InvalidateTexture(string fullPath)
-    {
-        if (string.IsNullOrWhiteSpace(fullPath))
-            return;
-
-        string normalized = Path.GetFullPath(fullPath);
-        if (_isBuildingRenderFrame)
-        {
-            if (_textures.TryGetValue(fullPath, out var activeCached))
-                activeCached.NextCheckTickMs = 0;
-            if (_textures.TryGetValue(normalized, out var activeNorm))
-                activeNorm.NextCheckTickMs = 0;
-            _pendingStaleFilePrune = true;
-            return;
-        }
-
-        if (_textures.Remove(fullPath, out var cached))
-        {
+        if (!isBuildingRenderFrame && !gpuAlreadyIdle)
             _device.WaitIdle();
-            DestroyCachedTexture(cached);
+    }
+
+    void IMuteTextureCacheBackend<VulkanTextureHandle>.RetireTexture(
+        VulkanTextureHandle handle,
+        bool isBuildingRenderFrame,
+        bool gpuAlreadyIdle)
+    {
+        if (isBuildingRenderFrame)
+        {
+            // Defer destruction until after _inFlightFence completes on the next frame (or Dispose)
+            // so in-flight draw lists and queued uploads never reference a freed Vulkan image/descriptor.
+            _deferredRetiredTextures.Add(handle);
             return;
         }
 
-        if (_textures.Remove(normalized, out cached))
-        {
-            _device.WaitIdle();
-            DestroyCachedTexture(cached);
-        }
+        DestroyVulkanTexture(handle);
     }
 
-    public void PruneStaleFileTextures()
+    private void FlushDeferredRetiredTextures()
     {
-        foreach (var kv in _textures)
-        {
-            if (!kv.Key.StartsWith("__dyn__:", StringComparison.Ordinal))
-                kv.Value.NextCheckTickMs = 0;
-        }
-
-        if (_isBuildingRenderFrame)
-        {
-            _pendingStaleFilePrune = true;
+        if (_deferredRetiredTextures.Count == 0)
             return;
-        }
 
-        ExecuteStaleFileTexturePrune(needWaitIdle: true);
+        for (int i = 0; i < _deferredRetiredTextures.Count; i++)
+        {
+            DestroyVulkanTexture(_deferredRetiredTextures[i]);
+        }
+        _deferredRetiredTextures.Clear();
     }
 
-    private void ExecuteStaleFileTexturePrune(bool needWaitIdle)
-    {
-        _pendingStaleFilePrune = false;
-        long nowMs = Environment.TickCount64;
-        List<string>? keysToRemove = null;
-        foreach (var kv in _textures)
-        {
-            if (kv.Key.StartsWith("__dyn__:", StringComparison.Ordinal))
-                continue;
-
-            if (File.Exists(kv.Key) && File.GetLastWriteTimeUtc(kv.Key) == kv.Value.GpuTexture.LastWriteUtc)
-            {
-                kv.Value.NextCheckTickMs = nowMs + HotReloadCheckIntervalMs;
-                continue;
-            }
-
-            keysToRemove ??= new List<string>();
-            keysToRemove.Add(kv.Key);
-        }
-
-        if (keysToRemove != null)
-        {
-            if (needWaitIdle)
-                _device.WaitIdle();
-
-            foreach (string k in keysToRemove)
-            {
-                if (_textures.Remove(k, out var cached))
-                    DestroyCachedTexture(cached);
-            }
-        }
-    }
-
-    public void ClearTextureCache()
-    {
-        if (!_isBuildingRenderFrame)
-            _device.WaitIdle();
-
-        List<string>? keysToRemove = null;
-        foreach (var kv in _textures)
-        {
-            if (kv.Key.StartsWith("__dyn__:", StringComparison.Ordinal))
-                continue;
-
-            DestroyCachedTexture(kv.Value);
-            keysToRemove ??= new List<string>();
-            keysToRemove.Add(kv.Key);
-        }
-
-        if (keysToRemove != null)
-        {
-            foreach (string k in keysToRemove)
-                _textures.Remove(k);
-        }
-    }
-
-    private void DestroyCachedTexture(in VulkanCachedTexture cached)
+    private void DestroyVulkanTexture(in VulkanTextureHandle handle)
     {
         for (int i = _pendingFrameUploads.Count - 1; i >= 0; i--)
         {
-            if (_pendingFrameUploads[i].Image.Equals(cached.Image))
+            if (_pendingFrameUploads[i].Image.Equals(handle.Image))
                 _pendingFrameUploads.RemoveAt(i);
         }
 
-        RemoveTextureOnMainBackend(cached.GpuTexture.TextureRef);
-        _device.DestroyImageView(cached.ImageView, null);
-        _allocator.DestroyImage(cached.Image, cached.Allocation);
+        RemoveTextureOnMainBackend(handle.TextureRef);
+        _device.DestroyImageView(handle.ImageView, null);
+        _allocator.DestroyImage(handle.Image, handle.Allocation);
     }
 
     public void RenderFrame(Action buildImGuiAction)
@@ -1589,9 +1290,10 @@ public unsafe sealed class VulkanMuteRenderer : IMuteRenderer
 
         _device.WaitForFence(_inFlightFence, -1);
 
-        if (_pendingStaleFilePrune)
+        FlushDeferredRetiredTextures();
+        if (_textureCache.HasPendingStaleFilePrune)
         {
-            ExecuteStaleFileTexturePrune(needWaitIdle: false);
+            _textureCache.ExecutePendingStaleFilePrune(gpuAlreadyIdle: true);
         }
 
         if (_window.FramebufferSize.X != _swapchainExtent.Width ||
@@ -1626,12 +1328,10 @@ public unsafe sealed class VulkanMuteRenderer : IMuteRenderer
 
         _device.ResetFences([_inFlightFence]);
 
-        _pendingStageCallback = null;
-        _pendingStageWidth = 0;
-        _pendingStageHeight = 0;
+        _imguiHost.ResetPendingStage();
         _frameStagingUsedBytes = 0;
         _pendingFrameUploads.Clear();
-        _isBuildingRenderFrame = true;
+        _textureCache.IsBuildingRenderFrame = true;
 
         ImDrawDataPtr mainDrawData;
         bool renderOffscreenStage;
@@ -1639,50 +1339,27 @@ public unsafe sealed class VulkanMuteRenderer : IMuteRenderer
 
         try
         {
-            ImGui.SetCurrentContext(_imguiContext);
-            _imguiGlfwBackend.NewFrame();
-            _imguiVulkanBackend.NewFrame();
-            ImGui.NewFrame();
-            ImString.SharedStorage.Reset();
+            mainDrawData = _imguiHost.BuildMainFrame(
+                backendNewFrame: () =>
+                {
+                    _imguiGlfwBackend.NewFrame();
+                    _imguiVulkanBackend.NewFrame();
+                },
+                buildImGuiAction: buildImGuiAction);
 
-            buildImGuiAction();
-
-            ImGui.Render();
-            mainDrawData = ImGui.GetDrawData();
-
-            renderOffscreenStage = _pendingStageCallback != null && _hasStageTarget &&
-                                   _pendingStageWidth > 0 && _pendingStageHeight > 0;
+            renderOffscreenStage = _imguiHost.HasPendingStage && _hasStageTarget;
 
             // Build offscreen stage draw lists BEFORE recording _commandBuffer so any lazy texture uploads
-            // inside _pendingStageCallback execute cleanly first.
+            // inside PendingStageCallback execute cleanly first.
             if (renderOffscreenStage)
             {
-                _isRenderingOffscreenStage = true;
-                ImGui.SetCurrentContext(_stageImGuiContext);
-                var stageIo = ImGui.GetIO();
-                stageIo.DisplaySize = new float2(_pendingStageWidth, _pendingStageHeight);
-                stageIo.DisplayFramebufferScale = new float2(1.0f, 1.0f);
-                stageIo.DeltaTime = 1.0f / 60.0f;
-
-                _stageVulkanBackend.NewFrame();
-                ImGui.NewFrame();
-                ImString.SharedStorage.Reset();
-
-                RecordOffscreenStageWindow(
-                    _pendingStageWidth,
-                    _pendingStageHeight,
-                    _stageContextDialogueFonts.Regular,
-                    _pendingStageCallback!);
-
-                ImGui.Render();
-                stageDrawData = ImGui.GetDrawData();
-                ImGui.SetCurrentContext(_imguiContext);
-                _isRenderingOffscreenStage = false;
+                stageDrawData = _imguiHost.BuildOffscreenStageFrame(
+                    stageBackendNewFrame: () => _stageVulkanBackend.NewFrame());
             }
         }
         finally
         {
-            _isBuildingRenderFrame = false;
+            _textureCache.IsBuildingRenderFrame = false;
         }
 
         _commandBuffer.Reset();
@@ -1692,26 +1369,29 @@ public unsafe sealed class VulkanMuteRenderer : IMuteRenderer
         // Pass 1: Render offscreen game stage at exact target resolution (e.g. 640x360, 1280x720, 1920x1080)
         if (renderOffscreenStage)
         {
-            ImGui.SetCurrentContext(_stageImGuiContext);
-            var stageClearVal = new VkClearValue
+            int stageW = _imguiHost.PendingStageWidth;
+            int stageH = _imguiHost.PendingStageHeight;
+            _imguiHost.RunInStageContext(() =>
             {
-                Color = new VkClearColorValue { Float32 = new float4(20.0f / 255.0f, 22.0f / 255.0f, 28.0f / 255.0f, 1.0f) }
-            };
-
-            _commandBuffer.BeginRenderPass(
-                new VkRenderPassBeginInfo
+                var stageClearVal = new VkClearValue
                 {
-                    RenderPass = _stageRenderPass,
-                    Framebuffer = _stageFramebuffer,
-                    RenderArea = new VkRect2D(new VkExtent2D(_pendingStageWidth, _pendingStageHeight)),
-                    ClearValueCount = 1,
-                    ClearValues = &stageClearVal
-                },
-                VkSubpassContents.Inline);
+                    Color = new VkClearColorValue { Float32 = new float4(20.0f / 255.0f, 22.0f / 255.0f, 28.0f / 255.0f, 1.0f) }
+                };
 
-            _stageVulkanBackend.RenderDrawData(stageDrawData, _commandBuffer);
-            _commandBuffer.EndRenderPass();
-            ImGui.SetCurrentContext(_imguiContext);
+                _commandBuffer.BeginRenderPass(
+                    new VkRenderPassBeginInfo
+                    {
+                        RenderPass = _stageRenderPass,
+                        Framebuffer = _stageFramebuffer,
+                        RenderArea = new VkRect2D(new VkExtent2D(stageW, stageH)),
+                        ClearValueCount = 1,
+                        ClearValues = &stageClearVal
+                    },
+                    VkSubpassContents.Inline);
+
+                _stageVulkanBackend.RenderDrawData(stageDrawData, _commandBuffer);
+                _commandBuffer.EndRenderPass();
+            });
         }
 
         // Pass 2: Render Studio IDE & upscaled/1:1 stage texture onto swapchain image
@@ -1772,17 +1452,17 @@ public unsafe sealed class VulkanMuteRenderer : IMuteRenderer
     {
         _device.WaitIdle();
         DestroyStageRenderTarget();
-        ClearTextureCache();
+        FlushDeferredRetiredTextures();
+        _textureCache.ClearAllTextures(gpuAlreadyIdle: true);
         DestroyUploadStagingBuffer();
 
-        ImGui.SetCurrentContext(_stageImGuiContext);
-        _stageVulkanBackend.Dispose();
-        ImGui.DestroyContext(_stageImGuiContext);
-
-        ImGui.SetCurrentContext(_imguiContext);
-        _imguiVulkanBackend.Dispose();
-        _imguiGlfwBackend.Dispose();
-        ImGui.DestroyContext(_imguiContext);
+        _imguiHost.DisposeDualContexts(
+            disposeStageBackend: () => _stageVulkanBackend.Dispose(),
+            disposeMainBackend: () =>
+            {
+                _imguiVulkanBackend.Dispose();
+                _imguiGlfwBackend.Dispose();
+            });
 
         foreach (var fb in _imguiFramebuffers)
             _device.DestroyFramebuffer(fb, null);
